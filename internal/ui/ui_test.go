@@ -383,3 +383,58 @@ func TestListHorizontalScroll(t *testing.T) {
 		t.Errorf("left: xoff = %d", l.xoff)
 	}
 }
+
+func TestSidebarLeftGoesToParent(t *testing.T) {
+	m := testModel(t)
+	sb := &m.sidebar
+	sb.expanded[kube.SectionCustom] = true
+	sb.rebuild()
+	at := func(label string) {
+		t.Helper()
+		for i, n := range sb.visible {
+			if n.label == label {
+				sb.cursor = i
+				return
+			}
+		}
+		t.Fatalf("%q not visible", label)
+	}
+	sel := func() string { return sb.selected().label }
+	left := func() { sb.key(m, tea.KeyMsg{Type: tea.KeyLeft}) }
+	right := func() { sb.key(m, tea.KeyMsg{Type: tea.KeyRight}) }
+
+	// closed group: ← goes to the section
+	at("cert-manager.io")
+	left()
+	if sel() != kube.SectionCustom {
+		t.Errorf("← on a closed group selected %q", sel())
+	}
+	// open group: ← closes it, a second ← goes up
+	at("cert-manager.io")
+	right()
+	if !sb.expanded["group:cert-manager.io"] {
+		t.Fatal("→ did not open the group")
+	}
+	at("Certificates")
+	left()
+	if sel() != "cert-manager.io" {
+		t.Errorf("← on an item selected %q", sel())
+	}
+	left()
+	if sb.expanded["group:cert-manager.io"] || sel() != "cert-manager.io" {
+		t.Errorf("← on an open group must close it (selected %q)", sel())
+	}
+	left()
+	if sel() != kube.SectionCustom {
+		t.Errorf("second ← selected %q", sel())
+	}
+	// open section: ← closes it; on a closed top-level section nothing moves
+	left()
+	if sb.expanded[kube.SectionCustom] {
+		t.Error("← did not close the section")
+	}
+	left()
+	if sel() != kube.SectionCustom {
+		t.Errorf("← on a closed section moved to %q", sel())
+	}
+}

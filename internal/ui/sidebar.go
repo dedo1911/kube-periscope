@@ -203,26 +203,35 @@ func (s *sidebar) activate(m *Model, newTab bool) tea.Cmd {
 	return nil
 }
 
+// setExpanded handles → (on) and ← (off), as in a file tree: → opens a
+// closed section or group; ← closes an open one, and otherwise moves the
+// cursor to the parent of the current node.
 func (s *sidebar) setExpanded(on bool) {
 	n := s.selected()
 	if n == nil {
 		return
 	}
-	switch n.kind {
-	case nodeSection, nodeGroup:
-		if s.expanded[n.key] != on {
-			s.expanded[n.key] = on
-			s.rebuild()
-		}
-	case nodeItem:
-		if !on {
-			// collapse the parent: move up to it
-			for i := s.cursor - 1; i >= 0; i-- {
-				if s.visible[i].depth < n.depth {
-					s.cursor = i
-					return
-				}
-			}
+	container := n.kind == nodeSection || n.kind == nodeGroup
+	if container && s.expanded[n.key] != on && s.filter.Value() == "" {
+		s.expanded[n.key] = on
+		s.rebuild()
+		return
+	}
+	if !on {
+		s.toParent()
+	}
+}
+
+// toParent moves the cursor to the closest node above with a smaller depth.
+func (s *sidebar) toParent() {
+	n := s.selected()
+	if n == nil {
+		return
+	}
+	for i := s.cursor - 1; i >= 0; i-- {
+		if s.visible[i].depth < n.depth {
+			s.cursor = i
+			return
 		}
 	}
 }

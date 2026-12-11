@@ -35,8 +35,12 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   group; `ctrl+r` picks up CRDs installed while Periscope is running.
 - **Describe** (kubectl's own describers) and **YAML** views, with search,
   wrapping and syntax coloring.
-- **Logs**: streaming with follow, timestamps, previous container, container
-  picker and search.
+- **Logs, stern-style**: the logs of a deployment, statefulset, daemonset,
+  replicaset, job or service aggregate all its pods and containers in one tab,
+  in time order, each line prefixed with its (colored) pod. Pick any subset of
+  pods; while "all pods" is selected, new pods (a rollout, a scale-up) join
+  automatically, and streams reconnect after container restarts. Follow,
+  timestamps, previous containers, container filter and search.
 - **Shell** into containers in a tab (a real terminal emulator: colors,
   full-screen programs, mouse, 10,000 lines of scrollback), without needing
   `kubectl`.
@@ -110,7 +114,8 @@ Press `?` inside Periscope for the full list.
 | Everywhere | `tab`/`esc` sidebar ⇄ tabs · `:` go to any resource · `c` context · `n` namespace · `A` all namespaces · `1`–`9` tabs · `[` `]` previous/next tab · `x` close tab · `P` port-forwards · `ctrl+b` hide sidebar · `q` quit |
 | Sidebar | `↑↓` move · `←→` collapse/expand · `enter` open · `o` open in a new tab · `/` filter |
 | Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `l` logs · `s` shell · `f` port-forward · `S` scale · `R` restart · `ctrl+d` delete · `C`/`U` cordon/uncordon · `/` filter · `w` wide · `o`/`O` sort |
-| YAML, describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways · logs: `f` follow, `t` timestamps, `p` previous, `c` container |
+| YAML, describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways |
+| Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams |
 | Shell | every key goes to the container; `ctrl+g` introduces a command: `ctrl+g s` sidebar, `ctrl+g x` close, `ctrl+g u` scroll history, `ctrl+g ?` help |
 
 ## Building

@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/kubectl/pkg/describe"
@@ -216,7 +219,8 @@ type LogOptions struct {
 	Follow     bool
 	Previous   bool
 	Timestamps bool
-	TailLines  int64 // 0: all
+	TailLines  int64     // 0: all
+	Since      time.Time // only lines after this time (zero: no limit)
 }
 
 // Logs streams the logs of a pod's container.
@@ -227,43 +231,96 @@ func (c *Client) Logs(ctx context.Context, ns, pod string, o LogOptions) (io.Rea
 	if o.TailLines > 0 {
 		opts.TailLines = &o.TailLines
 	}
+	if !o.Since.IsZero() {
+		st := metav1.NewTime(o.Since)
+		opts.SinceTime = &st
+	}
 	return c.Core.CoreV1().Pods(ns).GetLogs(pod, opts).Stream(ctx)
+}
+
+// PodInfo is a pod with its containers, as needed to stream logs.
+type PodInfo struct {
+	Name       string
+	Running    bool
+	Containers []Container
 }
 
 // PodsFor resolves the pods behind a workload or service (through its
 // selector). For a pod it returns the pod itself.
 func (c *Client) PodsFor(ctx context.Context, r Resource, ns, name string) ([]string, error) {
-	if r.Is("", "pods") {
-		return []string{name}, nil
+	pods, err := c.PodInfos(ctx, r, ns, name)
+	if err != nil {
+		return nil, err
 	}
+	out := make([]string, len(pods))
+	for i, p := range pods {
+		out[i] = p.Name
+	}
+	return out, nil
+}
+
+// PodInfos is PodsFor with each pod's containers. Running pods come first.
+func (c *Client) PodInfos(ctx context.Context, r Resource, ns, name string) ([]PodInfo, error) {
+	if r.Is("", "pods") {
+		p, err := c.Core.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, err
+		}
+		return []PodInfo{podInfo(p)}, nil
+	}
+	sel, err := c.PodSelector(ctx, r, ns, name)
+	if err != nil {
+		return nil, err
+	}
+	l, err := c.Core.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PodInfo, 0, len(l.Items))
+	for i := range l.Items {
+		out = append(out, podInfo(&l.Items[i]))
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Running != out[j].Running {
+			return out[i].Running
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+func podInfo(p *corev1.Pod) PodInfo {
+	return PodInfo{Name: p.Name, Running: p.Status.Phase == corev1.PodRunning, Containers: podContainers(p)}
+}
+
+// PodSelector returns the label selector of a workload or service, as a
+// string for list calls (matchLabels and matchExpressions).
+func (c *Client) PodSelector(ctx context.Context, r Resource, ns, name string) (string, error) {
 	obj, err := c.Get(ctx, r, ns, name)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	var sel map[string]string
-	if r.Is("", "services") {
-		sel, _, _ = unstructured.NestedStringMap(obj.Object, "spec", "selector")
-	} else {
-		sel, _, _ = unstructured.NestedStringMap(obj.Object, "spec", "selector", "matchLabels")
-	}
-	if len(sel) == 0 {
-		return nil, fmt.Errorf("%s %s has no pod selector", strings.ToLower(r.Kind), name)
-	}
-	parts := make([]string, 0, len(sel))
-	for k, v := range sel {
-		parts = append(parts, k+"="+v)
-	}
-	l, err := c.Core.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: strings.Join(parts, ",")})
-	if err != nil {
-		return nil, err
-	}
-	var ready, others []string
-	for _, p := range l.Items {
-		if p.Status.Phase == corev1.PodRunning {
-			ready = append(ready, p.Name)
-		} else {
-			others = append(others, p.Name)
+	if r.Is("", "services") || r.Is("", "replicationcontrollers") {
+		m, _, _ := unstructured.NestedStringMap(obj.Object, "spec", "selector")
+		if len(m) == 0 {
+			return "", fmt.Errorf("%s %s has no pod selector", strings.ToLower(r.Kind), name)
 		}
+		return labels.SelectorFromSet(m).String(), nil
 	}
-	return append(ready, others...), nil
+	raw, found, _ := unstructured.NestedMap(obj.Object, "spec", "selector")
+	if !found {
+		return "", fmt.Errorf("%s %s has no pod selector", strings.ToLower(r.Kind), name)
+	}
+	var ls metav1.LabelSelector
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &ls); err != nil {
+		return "", err
+	}
+	sel, err := metav1.LabelSelectorAsSelector(&ls)
+	if err != nil {
+		return "", err
+	}
+	if sel.Empty() {
+		return "", fmt.Errorf("%s %s has an empty pod selector", strings.ToLower(r.Kind), name)
+	}
+	return sel.String(), nil
 }

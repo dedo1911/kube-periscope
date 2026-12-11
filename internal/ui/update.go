@@ -36,6 +36,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			t.loaded(msg.text, msg.err)
 		}
 		return m, nil
+	case logPodsMsg:
+		if t, ok := m.tabByID(msg.tab).(*logTab); ok && msg.err == nil {
+			t.setPods(msg.pods)
+		}
+		return m, nil
 	case editDoneMsg:
 		return m, m.editDone(msg)
 	case pfEndedMsg:

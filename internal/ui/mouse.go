@@ -90,6 +90,8 @@ func placement(o overlay) placed {
 		return o.placed
 	case *help:
 		return o.placed
+	case *checklist:
+		return o.placed
 	}
 	return placed{}
 }

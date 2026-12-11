@@ -474,7 +474,8 @@ var helpText = [][2]string{
 	{"", "YAML, describe, logs"},
 	{"/ n N", "search, next / previous match"},
 	{"w  ← →", "wrap, scroll sideways"},
-	{"f t p c", "logs: follow, timestamps, previous, container"},
+	{"p c", "logs: pick pods (workloads, like stern), container"},
+	{"f t v", "logs: follow, timestamps, previous container"},
 	{"", "Shell"},
 	{PrefixKey, "prefix for commands (then ? for help)"},
 	{PrefixKey + " s / x / u", "sidebar, close, scroll history"},
@@ -526,4 +527,148 @@ func (h *help) mouse(m *Model, e tea.MouseMsg, x, y int) (bool, tea.Cmd) {
 		return false, nil
 	}
 	return e.Action == tea.MouseActionPress, nil
+}
+
+// ---- checklist (multi-select) ---------------------------------------------------
+
+// checklist picks any number of items. The first row is an "all" switch.
+type checklist struct {
+	placed
+	title    string
+	allLabel string
+	items    []string
+	checked  []bool
+	all      bool
+	cursor   int // 0: the "all" row, i+1: items[i]
+	offset   int
+	listH    int
+	spans    [][2]int
+	btnY     int
+	onApply  func(m *Model, checked []bool, all bool) tea.Cmd
+}
+
+func newChecklist(title, allLabel string, items []string, checked []bool, all bool,
+	onApply func(m *Model, checked []bool, all bool) tea.Cmd) *checklist {
+	c := &checklist{title: title, allLabel: allLabel, items: items, checked: append([]bool(nil), checked...), all: all, onApply: onApply}
+	if all {
+		for i := range c.checked {
+			c.checked[i] = true
+		}
+	}
+	return c
+}
+
+func (c *checklist) toggle(i int) {
+	if i == 0 {
+		c.all = !c.all
+		for j := range c.checked {
+			c.checked[j] = c.all
+		}
+		return
+	}
+	c.checked[i-1] = !c.checked[i-1]
+	if !c.checked[i-1] {
+		c.all = false
+	}
+}
+
+func box2(on bool) string {
+	if on {
+		return styleOK.Render("[✓]")
+	}
+	return styleDim.Render("[ ]")
+}
+
+func (c *checklist) render(m *Model) ([]string, int, int) {
+	w := min(max(m.w/2, 50), m.w-2)
+	for _, it := range c.items {
+		w = min(max(w, ansi.StringWidth(it)+10), m.w-2)
+	}
+	c.listH = max(min(len(c.items), m.h-12), 1)
+	rows := []string{c.allLabel}
+	rows = append(rows, c.items...)
+	if c.cursor < c.offset {
+		c.offset = c.cursor
+	}
+	if c.cursor >= c.offset+c.listH+1 {
+		c.offset = c.cursor - c.listH
+	}
+	var content []string
+	for i := c.offset; i < len(rows) && i < c.offset+c.listH+1; i++ {
+		on := c.all
+		if i > 0 {
+			on = c.checked[i-1]
+		}
+		label := rows[i]
+		if i == 0 {
+			label = styleBold.Render(label)
+		}
+		line := " " + box2(on) + " " + label
+		if i == c.cursor {
+			line = styleSelFocus.Render(fit(" "+map[bool]string{true: "[✓]", false: "[ ]"}[on]+" "+rows[i], w-2))
+		}
+		content = append(content, line)
+	}
+	content = append(content, "")
+	line, spans := renderButtons([]button{{label: "Apply (enter)", on: true}, {label: "Cancel (esc)"}}, 1)
+	c.spans = spans
+	c.btnY = len(content) + 1
+	content = append(content, " "+line, styleDim.Render(" space: toggle · a: all"))
+	h := len(content) + 2
+	x, y := center(m, w, h)
+	c.placed = placed{x, y, w, h}
+	return box(content, w, h, c.title, true), x, y
+}
+
+func (c *checklist) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
+	n := len(c.items) + 1
+	switch k.String() {
+	case "esc", "q", "ctrl+c":
+		return true, nil
+	case "enter":
+		return true, c.onApply(m, c.checked, c.all)
+	case "up", "k":
+		c.cursor = max(c.cursor-1, 0)
+	case "down", "j", "tab":
+		c.cursor = min(c.cursor+1, n-1)
+	case "home", "g":
+		c.cursor = 0
+	case "end", "G":
+		c.cursor = n - 1
+	case " ", "x":
+		c.toggle(c.cursor)
+	case "a":
+		c.toggle(0)
+	}
+	return false, nil
+}
+
+func (c *checklist) mouse(m *Model, e tea.MouseMsg, x, y int) (bool, tea.Cmd) {
+	n := len(c.items) + 1
+	switch e.Button {
+	case tea.MouseButtonWheelUp:
+		c.cursor = max(c.cursor-1, 0)
+		return false, nil
+	case tea.MouseButtonWheelDown:
+		c.cursor = min(c.cursor+1, n-1)
+		return false, nil
+	}
+	if e.Action != tea.MouseActionPress || e.Button != tea.MouseButtonLeft {
+		return false, nil
+	}
+	if y == c.btnY {
+		switch hit(c.spans, x) {
+		case 0:
+			return true, c.onApply(m, c.checked, c.all)
+		case 1:
+			return true, nil
+		}
+		return false, nil
+	}
+	idx := c.offset + y - 1
+	if y >= 1 && idx >= 0 && idx < n && y-1 <= c.listH {
+		c.cursor = idx
+		c.toggle(idx)
+	}
+	return false, nil
 }

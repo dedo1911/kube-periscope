@@ -62,9 +62,15 @@ func (s *sidebar) setCatalog(c *kube.Catalog) {
 	first := s.catalog == nil
 	s.catalog = c
 	if c != nil && first && len(s.expanded) == 0 {
-		for _, sec := range c.Sections {
-			s.expanded[sec.Name] = sec.Name != kube.SectionOther
+		// Start compact: only Workloads open, with the cursor on Pods.
+		s.expanded["Workloads"] = true
+		s.rebuild()
+		for i, n := range s.visible {
+			if n.kind == nodeItem && n.res.Is("", "pods") {
+				s.cursor = i
+			}
 		}
+		return
 	}
 	s.rebuild()
 }

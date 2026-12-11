@@ -16,6 +16,7 @@ type viewer struct {
 	xoff   int
 	wrap   bool
 	follow bool // keep the last line in view (logs)
+	indent int  // wrapped continuation lines start this many cells in
 
 	search    textinput.Model
 	searching bool
@@ -26,6 +27,7 @@ type viewer struct {
 	cacheW  int
 	cacheN  int
 	cacheG  int
+	cacheI  int
 
 	lastH int
 }
@@ -43,16 +45,30 @@ func (v *viewer) display(src []string, w, gen int) []string {
 	if !v.wrap {
 		return src
 	}
-	if v.cacheW != w || v.cacheG != gen || v.cacheN > len(src) {
+	if v.cacheW != w || v.cacheG != gen || v.cacheN > len(src) || v.cacheI != v.indent {
 		v.wrapped, v.cacheN = v.wrapped[:0], 0
-		v.cacheW, v.cacheG = w, gen
+		v.cacheW, v.cacheG, v.cacheI = w, gen, v.indent
+	}
+	ind := v.indent
+	if ind > w/2 {
+		ind = 0
 	}
 	for _, l := range src[v.cacheN:] {
 		if ansi.StringWidth(l) <= w {
 			v.wrapped = append(v.wrapped, l)
 			continue
 		}
-		v.wrapped = append(v.wrapped, strings.Split(ansi.Hardwrap(l, w, true), "\n")...)
+		if ind == 0 {
+			v.wrapped = append(v.wrapped, strings.Split(ansi.Hardwrap(l, w, true), "\n")...)
+			continue
+		}
+		// first segment full width, the rest indented under the text
+		v.wrapped = append(v.wrapped, ansi.Truncate(l, w, ""))
+		rest := ansi.TruncateLeft(l, w, "")
+		pad := strings.Repeat(" ", ind)
+		for _, seg := range strings.Split(ansi.Hardwrap(rest, w-ind, true), "\n") {
+			v.wrapped = append(v.wrapped, pad+seg)
+		}
 	}
 	v.cacheN = len(src)
 	return v.wrapped

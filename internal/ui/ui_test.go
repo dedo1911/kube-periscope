@@ -92,7 +92,7 @@ func TestLayout(t *testing.T) {
 			t.Errorf("line %d is %d cells wide: %q", i, w, l)
 		}
 	}
-	for _, want := range []string{"Periscope", "namespace: ", "1 Pods", "Workloads", "cert-manager.io", "web-10", "CrashLoopBackOff", "Port Forwards"} {
+	for _, want := range []string{"Periscope", "namespace: ", "1 Pods", "Workloads", "Custom Resources", "web-10", "CrashLoopBackOff", "Port Forwards"} {
 		if !contains(lines, want) {
 			t.Errorf("screen lacks %q", want)
 		}
@@ -214,6 +214,8 @@ func TestSidebarClickOpensAndToggles(t *testing.T) {
 		t.Fatalf("%q not in sidebar", label)
 		return 0
 	}
+	click(m, 3, row("Custom Resources"), tea.MouseButtonLeft) // expand section
+	m.View()
 	y := row("cert-manager.io")
 	click(m, 3, y, tea.MouseButtonLeft) // expand group
 	m.View()

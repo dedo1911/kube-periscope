@@ -201,18 +201,36 @@ func defaultContainer(cs []kube.Container) string {
 }
 
 func (m *Model) openLogs(r kube.Resource, row kube.Row) tea.Cmd {
-	return m.withPod(r, row, func(m *Model, pod string, cs []kube.Container) tea.Cmd {
-		ns := row.Namespace
-		for i, t := range m.tabs {
-			if lt, ok := t.(*logTab); ok && lt.pod == pod && lt.ns == ns {
-				m.active = i
-				m.focus = focusMain
-				return nil
-			}
+	ns := row.Namespace
+	for i, t := range m.tabs {
+		if lt, ok := t.(*logTab); ok && lt.ns == ns && lt.name == row.Name &&
+			(lt.owner == nil) == r.Is("", "pods") && (lt.owner == nil || lt.owner.ID() == r.ID()) {
+			m.active = i
+			m.focus = focusMain
+			return nil
 		}
-		m.addTab(newLogTab(m, ns, pod, cs, defaultContainer(cs)))
-		return nil
-	})
+	}
+	c := m.client
+	return func() tea.Msg {
+		ctx, cancel := contextTimeout(15 * time.Second)
+		defer cancel()
+		pods, err := c.PodInfos(ctx, r, ns, row.Name)
+		if err != nil {
+			return statusMsg{err.Error(), true}
+		}
+		return cmdMsg{fn: func(m *Model) tea.Cmd {
+			var owner *kube.Resource
+			var cmd tea.Cmd
+			if !r.Is("", "pods") {
+				owner = &r
+				if len(pods) == 0 {
+					cmd = m.setStatus("no pods yet for "+objName(r, row)+": waiting for them", false)
+				}
+			}
+			m.addTab(newLogTab(m, ns, owner, row.Name, pods))
+			return cmd
+		}}
+	}
 }
 
 func (m *Model) shellFor(r kube.Resource, row kube.Row) tea.Cmd {

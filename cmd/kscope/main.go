@@ -51,7 +51,16 @@ func main() {
 	}
 	p := tea.NewProgram(m, topts...)
 	m.SetSender(p.Send)
-	if _, err := p.Run(); err != nil {
+	// Exec credential plugins that client-go runs (token refresh) write to
+	// os.Stderr, which would draw over the screen: discard it while the TUI
+	// runs. Interactive logins get the terminal on their own (ExecLogin).
+	stderr := os.Stderr
+	if null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+		os.Stderr = null
+	}
+	_, err := p.Run()
+	os.Stderr = stderr
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "kscope:", err)
 		os.Exit(1)
 	}

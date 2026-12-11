@@ -94,6 +94,9 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   click tabs, click the toolbar buttons and the context/namespace selectors,
   wheel everywhere. Mouse events are forwarded to programs in shells that ask
   for them.
+- **Exec credential plugins** (`kubectl oidc-login`, `aws eks get-token`,
+  ...): before connecting, Periscope hands the terminal to the plugin, so
+  a browser login or a prompt works; then the TUI comes back.
 - **Read-only mode** (`--read-only`) disables everything that changes the
   cluster: safe for production clusters.
 

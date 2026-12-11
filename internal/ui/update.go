@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -24,6 +25,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.setStatus(msg.text, msg.err)
 	case cmdMsg:
 		return m, msg.fn(m)
+	case authDoneMsg:
+		if msg.context != m.opts.Context {
+			return m, nil // switched to another context meanwhile
+		}
+		if msg.err != nil {
+			return m, m.onConnected(connectedMsg{err: fmt.Errorf("authentication: %w", msg.err)})
+		}
+		if m.authed == nil {
+			m.authed = map[string]bool{}
+		}
+		m.authed[msg.context] = true
+		return m, m.dialCmd(msg.context)
 	case connectedMsg:
 		return m, m.onConnected(msg)
 	case listUpdateMsg:

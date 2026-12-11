@@ -87,6 +87,7 @@ type Model struct {
 	alertmanager *kube.ServiceRef
 	opencost     *kube.ServiceRef
 	linstor      *kube.ServiceRef
+	authed       map[string]bool // contexts whose exec plugin already ran with the terminal
 
 	forwards []*kube.Forward
 	nextPF   int
@@ -160,7 +161,29 @@ func (m *Model) Init() tea.Cmd {
 	return tea.Batch(m.connectCmd(m.opts.Context), waitDirty(m.dirty), tick())
 }
 
+type authDoneMsg struct {
+	context string
+	err     error
+}
+
+// connectCmd connects to context. When its user authenticates with an exec
+// credential plugin (kubectl oidc-login, ...), the plugin first runs with
+// the terminal, so that a browser login or a prompt works and the plugin
+// caches its credential; then the connection is made.
 func (m *Model) connectCmd(context string) tea.Cmd {
+	ec := m.kc.ExecPlugin(context)
+	if ec == nil || m.authed[context] {
+		return m.dialCmd(context)
+	}
+	name := context
+	if name == "" {
+		_, name, _ = m.kc.Contexts()
+	}
+	login := &kube.ExecLogin{Context: name, Exec: ec}
+	return tea.Exec(login, func(err error) tea.Msg { return authDoneMsg{context, err} })
+}
+
+func (m *Model) dialCmd(context string) tea.Cmd {
 	kc, ro := m.kc, m.opts.ReadOnly
 	return func() tea.Msg {
 		c, err := kc.Connect(context, ro)

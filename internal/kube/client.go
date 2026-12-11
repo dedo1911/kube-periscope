@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/restmapper"
 	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	metricsclient "k8s.io/metrics/pkg/client/clientset/versioned"
 )
 
@@ -94,6 +95,11 @@ func (k *Kubeconfig) Connect(context string, readOnly bool) (*Client, error) {
 	cfg, err := cc.ClientConfig()
 	if err != nil {
 		return nil, err
+	}
+	if cfg.ExecProvider != nil {
+		// The plugin had the terminal before connecting (see ExecLogin): from
+		// now on it must not read the TUI's stdin.
+		cfg.ExecProvider.InteractiveMode = clientcmdapi.NeverExecInteractiveMode
 	}
 	cfg.QPS, cfg.Burst = 50, 100
 	cfg.WarningHandler = rest.NoWarnings{}

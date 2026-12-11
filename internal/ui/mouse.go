@@ -19,10 +19,9 @@ func (m *Model) handleMouse(e tea.MouseMsg) tea.Cmd {
 		_, _, _ = m.overlay.render(m) // refresh its placement
 		p := placement(m.overlay)
 		if p.inside(e.X, e.Y) {
-			done, cmd := m.overlay.mouse(m, e, e.X-p.x, e.Y-p.y)
-			if done {
-				m.overlay = nil
-			}
+			o := m.overlay
+			done, cmd := o.mouse(m, e, e.X-p.x, e.Y-p.y)
+			m.closeOverlay(o, done)
 			return cmd
 		}
 		if press {

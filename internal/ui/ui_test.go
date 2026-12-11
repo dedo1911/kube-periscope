@@ -438,3 +438,44 @@ func TestSidebarLeftGoesToParent(t *testing.T) {
 		t.Errorf("← on a closed section moved to %q", sel())
 	}
 }
+
+// An action chosen from a menu may open its own dialog (confirm, prompt,
+// picker): closing the menu must not close that dialog too.
+func TestMenuActionOpensConfirm(t *testing.T) {
+	m := testModel(t)
+	dep := kube.Resource{Group: "apps", Version: "v1", Name: "deployments", Kind: "Deployment", Namespaced: true,
+		Verbs: []string{"get", "list", "watch", "update", "patch", "delete"}}
+	m.openList(dep, false)
+	l := m.activeTab().(*listTab)
+	tb := &kube.Table{Columns: []kube.Column{{Name: "Name"}}, Rows: []kube.Row{{Name: "web", Namespace: "default", Cells: []string{"web"}}}}
+	m.Update(listUpdateMsg{tab: l.id(), u: kube.Update{Table: tb}})
+	m.client = &kube.Client{}
+
+	for _, how := range []string{"key", "mouse"} {
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+		mn, ok := m.overlay.(*menu)
+		if !ok {
+			t.Fatalf("a opened %T", m.overlay)
+		}
+		idx := -1
+		for i, it := range mn.items {
+			if it.label == "Restart (rollout)" {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			t.Fatal("no restart in the menu")
+		}
+		if how == "key" {
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+		} else {
+			m.View()
+			p := mn.placed
+			click(m, p.x+3, p.y+1+idx, tea.MouseButtonLeft)
+		}
+		if c, ok := m.overlay.(*confirm); !ok || !strings.Contains(c.msg, "Restart deployment/web") {
+			t.Errorf("%s: after choosing Restart the overlay is %T", how, m.overlay)
+		}
+		m.overlay = nil
+	}
+}

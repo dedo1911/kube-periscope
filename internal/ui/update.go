@@ -109,10 +109,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) handleKey(k tea.KeyMsg) tea.Cmd {
 	if m.overlay != nil {
-		done, cmd := m.overlay.key(m, k)
-		if done {
-			m.overlay = nil
-		}
+		o := m.overlay
+		done, cmd := o.key(m, k)
+		m.closeOverlay(o, done)
 		return cmd
 	}
 	// Shell tabs get every key except the prefix.
@@ -188,6 +187,15 @@ func (m *Model) globalKey(k tea.KeyMsg) tea.Cmd {
 		return m.connectCmd(m.opts.Context)
 	}
 	return nil
+}
+
+// closeOverlay closes o when it is done, unless the action it ran opened
+// another overlay (a menu entry asking for confirmation, a prompt followed
+// by a confirm, ...).
+func (m *Model) closeOverlay(o overlay, done bool) {
+	if done && m.overlay == o {
+		m.overlay = nil
+	}
 }
 
 func (m *Model) toggleFocus() {

@@ -42,7 +42,7 @@ func (k *Kubeconfig) ExecPlugin(context string) *clientcmdapi.ExecConfig {
 	}
 	ec := u.Exec.DeepCopy()
 	// A relative command path is relative to the kubeconfig that set it.
-	if strings.ContainsRune(ec.Command, filepath.Separator) && !filepath.IsAbs(ec.Command) && u.LocationOfOrigin != "" {
+	if strings.ContainsAny(ec.Command, `/`+string(filepath.Separator)) && !filepath.IsAbs(ec.Command) && u.LocationOfOrigin != "" {
 		ec.Command = filepath.Join(filepath.Dir(u.LocationOfOrigin), ec.Command)
 	}
 	return ec

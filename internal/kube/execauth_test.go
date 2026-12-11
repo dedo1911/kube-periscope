@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,9 @@ users:
 }
 
 func TestExecLogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake plugin is a shell script")
+	}
 	kc := writeKubeconfig(t, `#!/bin/sh
 read code
 echo "prompted $FOO" >&2

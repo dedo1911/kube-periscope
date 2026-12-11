@@ -1,0 +1,269 @@
+package kube
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/kubectl/pkg/describe"
+	"sigs.k8s.io/yaml"
+)
+
+func (c *Client) ri(r Resource, ns string) dynamic.ResourceInterface {
+	nri := c.Dyn.Resource(r.GVR())
+	if r.Namespaced {
+		return nri.Namespace(ns)
+	}
+	return nri
+}
+
+// Get fetches one object.
+func (c *Client) Get(ctx context.Context, r Resource, ns, name string) (*unstructured.Unstructured, error) {
+	return c.ri(r, ns).Get(ctx, name, metav1.GetOptions{})
+}
+
+// YAML returns the object as YAML, without managedFields (noise for a
+// human reader).
+func (c *Client) YAML(ctx context.Context, r Resource, ns, name string) (string, error) {
+	obj, err := c.Get(ctx, r, ns, name)
+	if err != nil {
+		return "", err
+	}
+	unstructured.RemoveNestedField(obj.Object, "metadata", "managedFields")
+	b, err := yaml.Marshal(obj.Object)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// Describe renders the object like kubectl describe: the specific describer
+// for built-in kinds, the generic one (fields + events) for everything else.
+func (c *Client) Describe(ctx context.Context, r Resource, ns, name string) (string, error) {
+	settings := describe.DescriberSettings{ShowEvents: true, ChunkSize: 500}
+	if d, ok := describe.DescriberFor(r.GK(), c.Config); ok {
+		return d.Describe(ns, name, settings)
+	}
+	mapping, err := c.Mapper.RESTMapping(r.GK(), r.Version)
+	if err != nil {
+		return "", err
+	}
+	d, ok := describe.GenericDescriberFor(mapping, c.Config)
+	if !ok {
+		return "", fmt.Errorf("no describer for %s", r.Kind)
+	}
+	return d.Describe(ns, name, settings)
+}
+
+// ApplyYAML replaces the object with the edited YAML (an update, like
+// kubectl edit: it fails with a conflict if the object changed meanwhile).
+func (c *Client) ApplyYAML(ctx context.Context, r Resource, ns, text string) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	var obj map[string]any
+	if err := yaml.Unmarshal([]byte(text), &obj); err != nil {
+		return fmt.Errorf("invalid YAML: %w", err)
+	}
+	u := &unstructured.Unstructured{Object: obj}
+	if u.GetName() == "" {
+		return fmt.Errorf("metadata.name is missing")
+	}
+	if r.Namespaced && u.GetNamespace() == "" {
+		u.SetNamespace(ns)
+	}
+	_, err := c.ri(r, u.GetNamespace()).Update(ctx, u, metav1.UpdateOptions{FieldManager: "kscope"})
+	return err
+}
+
+// Delete deletes the object (foreground propagation for workloads, so their
+// pods go with them, as kubectl does by default).
+func (c *Client) Delete(ctx context.Context, r Resource, ns, name string) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	prop := metav1.DeletePropagationBackground
+	return c.ri(r, ns).Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &prop})
+}
+
+// Scalable reports whether the resource has a scale subresource we know of.
+func (r Resource) Scalable() bool {
+	switch r.ID() {
+	case "deployments.apps", "statefulsets.apps", "replicasets.apps", "replicationcontrollers":
+		return true
+	}
+	return false
+}
+
+// Restartable reports whether a rollout restart applies.
+func (r Resource) Restartable() bool {
+	switch r.ID() {
+	case "deployments.apps", "statefulsets.apps", "daemonsets.apps":
+		return true
+	}
+	return false
+}
+
+// Replicas returns the current spec.replicas of a scalable object.
+func (c *Client) Replicas(ctx context.Context, r Resource, ns, name string) (int64, error) {
+	s, err := c.ri(r, ns).Get(ctx, name, metav1.GetOptions{}, "scale")
+	if err != nil {
+		return 0, err
+	}
+	n, _, _ := unstructured.NestedInt64(s.Object, "spec", "replicas")
+	return n, nil
+}
+
+// Scale sets the number of replicas through the scale subresource.
+func (c *Client) Scale(ctx context.Context, r Resource, ns, name string, replicas int64) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
+	_, err := c.ri(r, ns).Patch(ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{FieldManager: "kscope"}, "scale")
+	return err
+}
+
+// Restart triggers a rolling restart, like kubectl rollout restart.
+func (c *Client) Restart(ctx context.Context, r Resource, ns, name string) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	patch := fmt.Sprintf(`{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`,
+		time.Now().Format(time.RFC3339))
+	_, err := c.ri(r, ns).Patch(ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{FieldManager: "kscope"})
+	return err
+}
+
+// SetUnschedulable cordons (true) or uncordons (false) a node.
+func (c *Client) SetUnschedulable(ctx context.Context, node string, on bool) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	patch := fmt.Sprintf(`{"spec":{"unschedulable":%t}}`, on)
+	_, err := c.Core.CoreV1().Nodes().Patch(ctx, node, types.MergePatchType, []byte(patch), metav1.PatchOptions{FieldManager: "kscope"})
+	return err
+}
+
+// NodeUnschedulable reports whether a node is cordoned.
+func (c *Client) NodeUnschedulable(ctx context.Context, node string) (bool, error) {
+	n, err := c.Core.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
+	if err != nil {
+		return false, err
+	}
+	return n.Spec.Unschedulable, nil
+}
+
+// Namespaces lists namespace names.
+func (c *Client) Namespaces(ctx context.Context) ([]string, error) {
+	l, err := c.Core.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(l.Items))
+	for _, n := range l.Items {
+		out = append(out, n.Name)
+	}
+	return out, nil
+}
+
+// Container is a container of a pod, with the ports it declares.
+type Container struct {
+	Name  string
+	Init  bool
+	Ports []int32
+}
+
+// Containers lists the containers of a pod (regular first, then init and
+// ephemeral ones).
+func (c *Client) Containers(ctx context.Context, ns, pod string) ([]Container, error) {
+	p, err := c.Core.CoreV1().Pods(ns).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	return podContainers(p), nil
+}
+
+func podContainers(p *corev1.Pod) []Container {
+	var out []Container
+	add := func(cs []corev1.Container, init bool) {
+		for _, ct := range cs {
+			c := Container{Name: ct.Name, Init: init}
+			for _, port := range ct.Ports {
+				c.Ports = append(c.Ports, port.ContainerPort)
+			}
+			out = append(out, c)
+		}
+	}
+	add(p.Spec.Containers, false)
+	add(p.Spec.InitContainers, true)
+	for _, ec := range p.Spec.EphemeralContainers {
+		out = append(out, Container{Name: ec.Name, Init: true})
+	}
+	return out
+}
+
+// LogOptions selects what Logs streams.
+type LogOptions struct {
+	Container  string
+	Follow     bool
+	Previous   bool
+	Timestamps bool
+	TailLines  int64 // 0: all
+}
+
+// Logs streams the logs of a pod's container.
+func (c *Client) Logs(ctx context.Context, ns, pod string, o LogOptions) (io.ReadCloser, error) {
+	opts := &corev1.PodLogOptions{
+		Container: o.Container, Follow: o.Follow, Previous: o.Previous, Timestamps: o.Timestamps,
+	}
+	if o.TailLines > 0 {
+		opts.TailLines = &o.TailLines
+	}
+	return c.Core.CoreV1().Pods(ns).GetLogs(pod, opts).Stream(ctx)
+}
+
+// PodsFor resolves the pods behind a workload or service (through its
+// selector). For a pod it returns the pod itself.
+func (c *Client) PodsFor(ctx context.Context, r Resource, ns, name string) ([]string, error) {
+	if r.Is("", "pods") {
+		return []string{name}, nil
+	}
+	obj, err := c.Get(ctx, r, ns, name)
+	if err != nil {
+		return nil, err
+	}
+	var sel map[string]string
+	if r.Is("", "services") {
+		sel, _, _ = unstructured.NestedStringMap(obj.Object, "spec", "selector")
+	} else {
+		sel, _, _ = unstructured.NestedStringMap(obj.Object, "spec", "selector", "matchLabels")
+	}
+	if len(sel) == 0 {
+		return nil, fmt.Errorf("%s %s has no pod selector", strings.ToLower(r.Kind), name)
+	}
+	parts := make([]string, 0, len(sel))
+	for k, v := range sel {
+		parts = append(parts, k+"="+v)
+	}
+	l, err := c.Core.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: strings.Join(parts, ",")})
+	if err != nil {
+		return nil, err
+	}
+	var ready, others []string
+	for _, p := range l.Items {
+		if p.Status.Phase == corev1.PodRunning {
+			ready = append(ready, p.Name)
+		} else {
+			others = append(others, p.Name)
+		}
+	}
+	return append(ready, others...), nil
+}

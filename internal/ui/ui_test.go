@@ -1,0 +1,353 @@
+package ui
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/dedo1911/kube-periscope/internal/kube"
+)
+
+var (
+	podsRes = kube.Resource{Version: "v1", Name: "pods", Kind: "Pod", Namespaced: true,
+		Verbs: []string{"get", "list", "watch", "update", "delete"}}
+	nsRes   = kube.Resource{Version: "v1", Name: "namespaces", Kind: "Namespace", Verbs: []string{"list"}}
+	certRes = kube.Resource{Group: "cert-manager.io", Version: "v1", Name: "certificates", Kind: "Certificate",
+		Namespaced: true, Verbs: []string{"list"}, Custom: true}
+)
+
+// testModel builds a model with a catalog but no cluster connection.
+func testModel(t *testing.T) *Model {
+	t.Helper()
+	m := New(Options{Mouse: true, Version: "test"})
+	m.connecting = false
+	m.catalog = &kube.Catalog{
+		All: []kube.Resource{podsRes, nsRes, certRes},
+		Sections: []kube.Section{
+			{Name: "Cluster", Resources: []kube.Resource{nsRes}},
+			{Name: "Workloads", Resources: []kube.Resource{podsRes}},
+			{Name: kube.SectionCustom, Groups: []kube.Group{{Name: "cert-manager.io", Resources: []kube.Resource{certRes}}}},
+		},
+	}
+	m.sidebar.setCatalog(m.catalog)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	return m
+}
+
+func podsTable() *kube.Table {
+	now := time.Now()
+	row := func(name, ready, status string, restarts string, age time.Duration) kube.Row {
+		return kube.Row{Name: name, Namespace: "default", Created: now.Add(-age),
+			Cells: []string{name, ready, status, restarts, "x"}}
+	}
+	return &kube.Table{
+		Columns: []kube.Column{{Name: "Name"}, {Name: "Ready"}, {Name: "Status"}, {Name: "Restarts", Type: "integer"}, {Name: "Age"}},
+		Rows: []kube.Row{
+			row("web-10", "1/1", "Running", "0", time.Hour),
+			row("web-2", "0/1", "CrashLoopBackOff", "12", 2*time.Hour),
+			row("db-0", "1/1", "Running", "3", 10*time.Minute),
+		},
+	}
+}
+
+func openPods(t *testing.T, m *Model) *listTab {
+	t.Helper()
+	m.openList(podsRes, false)
+	l := m.activeTab().(*listTab)
+	l.ns = "default"
+	m.Update(listUpdateMsg{tab: l.id(), u: kube.Update{Table: podsTable()}})
+	return l
+}
+
+func screen(m *Model) []string {
+	return strings.Split(ansi.Strip(m.View()), "\n")
+}
+
+func contains(lines []string, s string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func click(m *Model, x, y int, b tea.MouseButton) {
+	m.Update(tea.MouseMsg{X: x, Y: y, Button: b, Action: tea.MouseActionPress})
+	m.Update(tea.MouseMsg{X: x, Y: y, Button: b, Action: tea.MouseActionRelease})
+}
+
+func TestLayout(t *testing.T) {
+	m := testModel(t)
+	openPods(t, m)
+	lines := screen(m)
+	if len(lines) != 30 {
+		t.Fatalf("screen has %d lines, want 30", len(lines))
+	}
+	for i, l := range lines {
+		if w := ansi.StringWidth(l); w != 120 {
+			t.Errorf("line %d is %d cells wide: %q", i, w, l)
+		}
+	}
+	for _, want := range []string{"Periscope", "namespace: ", "1 Pods", "Workloads", "cert-manager.io", "web-10", "CrashLoopBackOff", "Port Forwards"} {
+		if !contains(lines, want) {
+			t.Errorf("screen lacks %q", want)
+		}
+	}
+}
+
+func TestSortAndFilter(t *testing.T) {
+	m := testModel(t)
+	l := openPods(t, m)
+	names := func() []string {
+		var out []string
+		for _, ri := range l.rows {
+			out = append(out, l.table.Rows[ri].Name)
+		}
+		return strings.Fields(strings.Join(out, " "))
+	}
+	l.setSort("Name")
+	if got := strings.Join(names(), ","); got != "db-0,web-2,web-10" {
+		t.Errorf("natural sort by name: %s", got)
+	}
+	l.setSort("Name") // reverse
+	if got := strings.Join(names(), ","); got != "web-10,web-2,db-0" {
+		t.Errorf("reverse sort: %s", got)
+	}
+	l.setSort("Restarts")
+	if got := strings.Join(names(), ","); got != "web-10,db-0,web-2" {
+		t.Errorf("numeric sort: %s", got)
+	}
+	l.setSort("Age") // newest first
+	if got := strings.Join(names(), ","); got != "db-0,web-10,web-2" {
+		t.Errorf("age sort: %s", got)
+	}
+	l.filter.SetValue("crash")
+	l.refresh()
+	if got := strings.Join(names(), ","); got != "web-2" {
+		t.Errorf("filter: %s", got)
+	}
+}
+
+func TestSelectionSurvivesUpdates(t *testing.T) {
+	m := testModel(t)
+	l := openPods(t, m)
+	l.setSort("Name")
+	l.move(2) // web-10
+	if l.selected().Name != "web-10" {
+		t.Fatalf("selected %s", l.selected().Name)
+	}
+	tb := podsTable()
+	tb.Rows = append(tb.Rows, kube.Row{Name: "aaa", Namespace: "default", Cells: []string{"aaa", "1/1", "Running", "0", ""}})
+	m.Update(listUpdateMsg{tab: l.id(), u: kube.Update{Table: tb}})
+	if l.selected().Name != "web-10" {
+		t.Errorf("selection moved to %s after an update", l.selected().Name)
+	}
+}
+
+func TestMouseHeaderSortsAndRowSelects(t *testing.T) {
+	m := testModel(t)
+	l := openPods(t, m)
+	m.View()
+	sw := m.sidebarWidth()
+	// click the "STATUS" header
+	hdr := l.headSpans[2]
+	click(m, sw+1+hdr[0], contentY+1, tea.MouseButtonLeft)
+	if l.sortCol != "Status" {
+		t.Errorf("sortCol = %q after clicking the header", l.sortCol)
+	}
+	m.View()
+	// click the second row
+	click(m, sw+5, contentY+listRowsY+1, tea.MouseButtonLeft)
+	if l.cursor != 1 {
+		t.Errorf("cursor = %d after clicking row 2", l.cursor)
+	}
+}
+
+func TestRightClickOpensMenu(t *testing.T) {
+	m := testModel(t)
+	openPods(t, m)
+	m.client = &kube.Client{ReadOnly: true}
+	m.View()
+	sw := m.sidebarWidth()
+	click(m, sw+5, contentY+listRowsY, tea.MouseButtonRight)
+	mn, ok := m.overlay.(*menu)
+	if !ok {
+		t.Fatalf("overlay = %T, want menu", m.overlay)
+	}
+	var labels []string
+	for _, it := range mn.items {
+		labels = append(labels, it.label)
+		if (it.label == "Delete" || it.label == "Edit" || it.label == "Shell") != it.disabled {
+			t.Errorf("%s disabled=%v in read-only mode", it.label, it.disabled)
+		}
+	}
+	for _, want := range []string{"Describe", "YAML", "Logs", "Shell", "Port forward…", "Edit", "Delete"} {
+		if !strings.Contains(strings.Join(labels, "|"), want) {
+			t.Errorf("menu lacks %q: %v", want, labels)
+		}
+	}
+	lines := screen(m)
+	if !contains(lines, "Describe") {
+		t.Error("menu not drawn")
+	}
+	// click outside closes it
+	click(m, 1, 1, tea.MouseButtonLeft)
+	if m.overlay != nil {
+		t.Error("click outside did not close the menu")
+	}
+}
+
+func TestSidebarClickOpensAndToggles(t *testing.T) {
+	m := testModel(t)
+	m.View()
+	// find the "Custom Resources" row and the CRD group
+	row := func(label string) int {
+		for i, n := range m.sidebar.visible {
+			if n.label == label {
+				return sidebarTreeY + i - m.sidebar.offset
+			}
+		}
+		t.Fatalf("%q not in sidebar", label)
+		return 0
+	}
+	y := row("cert-manager.io")
+	click(m, 3, y, tea.MouseButtonLeft) // expand group
+	m.View()
+	y = row("Certificates")
+	click(m, 5, y, tea.MouseButtonLeft)
+	l, ok := m.activeTab().(*listTab)
+	if !ok || l.res.ID() != "certificates.cert-manager.io" {
+		t.Fatalf("active tab = %T %v", m.activeTab(), m.activeTab())
+	}
+	// clicking it again reuses the tab; middle click opens a second one
+	click(m, 5, y, tea.MouseButtonLeft)
+	if len(m.tabs) != 1 {
+		t.Errorf("%d tabs after a second click", len(m.tabs))
+	}
+	click(m, 5, y, tea.MouseButtonMiddle)
+	if len(m.tabs) != 2 {
+		t.Errorf("%d tabs after a middle click", len(m.tabs))
+	}
+}
+
+func TestTabBarClicks(t *testing.T) {
+	m := testModel(t)
+	openPods(t, m)
+	m.openList(certRes, false)
+	m.View()
+	if len(m.tabX) != 2 {
+		t.Fatalf("tabX = %v", m.tabX)
+	}
+	click(m, m.tabX[0][0]+1, tabBarY, tea.MouseButtonLeft)
+	if m.active != 0 {
+		t.Errorf("active = %d after clicking tab 1", m.active)
+	}
+	m.View()
+	click(m, m.tabX[0][1], tabBarY, tea.MouseButtonLeft) // its ×
+	if len(m.tabs) != 1 || m.tabs[0].title() != "Certificates" {
+		t.Errorf("close button: tabs = %d", len(m.tabs))
+	}
+}
+
+func TestKeysOpenPaletteAndSwitchTabs(t *testing.T) {
+	m := testModel(t)
+	openPods(t, m)
+	m.openList(certRes, true)
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	if m.active != 0 {
+		t.Errorf("key 1: active = %d", m.active)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(":")})
+	p, ok := m.overlay.(*picker)
+	if !ok {
+		t.Fatalf("':' opened %T", m.overlay)
+	}
+	// typing several runes at once must reach the picker's input
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("cert")})
+	if p.input.Value() != "cert" {
+		t.Errorf("picker input = %q", p.input.Value())
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.overlay != nil || m.activeTab().title() != "Certificates" {
+		t.Errorf("palette did not open certificates: %v", m.activeTab().title())
+	}
+}
+
+func TestReadOnlyKeysAreRefused(t *testing.T) {
+	m := testModel(t)
+	openPods(t, m)
+	m.client = &kube.Client{ReadOnly: true}
+	m.opts.ReadOnly = true
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	if m.overlay != nil {
+		t.Errorf("delete opened %T in read-only mode", m.overlay)
+	}
+	if !strings.Contains(m.status, "read-only") {
+		t.Errorf("status = %q", m.status)
+	}
+}
+
+func TestDeleteAsksForConfirmation(t *testing.T) {
+	m := testModel(t)
+	openPods(t, m)
+	m.client = &kube.Client{}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlD})
+	c, ok := m.overlay.(*confirm)
+	if !ok {
+		t.Fatalf("delete opened %T", m.overlay)
+	}
+	if !strings.Contains(c.msg, "pod/web-10 in default") {
+		t.Errorf("confirm message %q", c.msg)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if m.overlay != nil {
+		t.Error("n did not cancel")
+	}
+}
+
+func TestViewerSearchAndWrap(t *testing.T) {
+	v := newViewer()
+	src := []string{"alpha", "beta gamma", strings.Repeat("x", 30), "delta"}
+	out := v.render(src, 10, 3, 1, nil)
+	if len(out) != 3 || ansi.Strip(out[0]) != "alpha     " {
+		t.Fatalf("render: %q", out)
+	}
+	v.wrap = true
+	if n := len(v.display(src, 10, 1)); n != 6 {
+		t.Errorf("wrapped lines = %d, want 6", n)
+	}
+	v.query = "delta"
+	v.findNext(src, 10, 1, 1, true)
+	if v.offset != 5 {
+		t.Errorf("search offset = %d", v.offset)
+	}
+}
+
+func TestHelpers(t *testing.T) {
+	if !naturalLess("pod-2", "pod-10") || naturalLess("pod-10", "pod-2") || !naturalLess("A", "b") {
+		t.Error("naturalLess")
+	}
+	for in, want := range map[string]float64{"4m37s": 277, "3d": 259200, "2y45d": 2*365*86400 + 45*86400, "10": 10} {
+		if got := parseHumanDuration(in); got != want {
+			t.Errorf("parseHumanDuration(%q) = %v, want %v", in, got, want)
+		}
+	}
+	if parseHumanDuration("<unknown>") < 1e17 {
+		t.Error("unknown durations sort last")
+	}
+	if got := ansi.Strip(colorKeys("  image: nginx:1.2")); got != "  image: nginx:1.2" {
+		t.Errorf("colorKeys changed the text: %q", got)
+	}
+	if stripComments("# a\n# b\nkind: Pod\n# keep") != "kind: Pod\n# keep" {
+		t.Error("stripComments")
+	}
+	base := []string{"0123456789", "abcdefghij"}
+	got := overlayAt(base, []string{"XY"}, 3, 1)
+	if ansi.Strip(got[1]) != "abcXYfghij" || got[0] != base[0] {
+		t.Errorf("overlayAt: %q", got)
+	}
+}

@@ -1,0 +1,124 @@
+# Periscope
+
+A terminal UI for Kubernetes with a Lens-like layout: the resource tree on the
+left, everything you open in tabs on the right. Fast and keyboard-driven like
+k9s, and fully usable with the mouse. The binary is called `kscope`.
+
+```
+ ⎈ Periscope   context: prod ▾   namespace: default ▾                                  ? help
+╭─ prod ──────────────────╮ 1 Pods ×   2 logs api-7d9f… ×   3 Certificates ×
+│/ filter                 │╭─ Pods · default · 3 ─────────────────────────────────────────╮
+│─────────────────────────││ / filter   wide   actions ▾   ● live                         │
+│▾ Cluster                ││ NAME              READY  STATUS            RESTARTS  AGE  CPU  │
+│  Nodes                  ││ api-7d9f8-x2k4p   1/1    Running           0         3d   12m  │
+│  Namespaces             ││ worker-0          0/1    CrashLoopBackOff  12        5h   1m   │
+│  Events                 ││ web-5c8b7-qq81z   1/1    Running           0         2m   3m   │
+│▾ Workloads              ││                                                              │
+│  Pods                   ││                                                              │
+│  Deployments            ││                                                              │
+│▸ Custom Resources       ││                                                              │
+╰─────────────────────────╯╰──────────────────────────────────────────────────────────────╯
+ LIST  ⏎ describe  a actions  y YAML  l Logs  s Shell  e Edit  ctrl+d Delete  / filter
+```
+
+## Features
+
+- **Lens-like layout**: a sidebar with the resources grouped as in Lens
+  (Cluster, Workloads, Config, Network, Storage, Access Control, Custom
+  Resources, Other) and tabs for lists, YAML, describe, logs, shells and
+  port-forwards. The context and namespace are switched from the top bar.
+- **Live lists** of any resource, built-in or custom: the same columns as
+  `kubectl get` (server-side tables, so CRDs show their own printer columns),
+  updated through watches. Sort by any column, filter, wide mode, rows colored
+  by status, CPU and memory from metrics-server for pods and nodes.
+- **Custom resources**: every CRD is discovered and listed under its API
+  group; `ctrl+r` picks up CRDs installed while Periscope is running.
+- **Describe** (kubectl's own describers) and **YAML** views, with search,
+  wrapping and syntax coloring.
+- **Logs**: streaming with follow, timestamps, previous container, container
+  picker and search.
+- **Shell** into containers in a tab (a real terminal emulator: colors,
+  full-screen programs, mouse, 10,000 lines of scrollback), without needing
+  `kubectl`.
+- **Edit** in your `$KUBE_EDITOR`/`$EDITOR`, **scale**, rollout **restart**,
+  **delete**, **cordon/uncordon**, all behind a confirmation.
+- **Port-forwards** to pods, services and workloads, listed in their own tab
+  (open in the browser, stop).
+- **Mouse support**: click in the sidebar to open, click/double click/right
+  click rows (actions menu), click column headers to sort, click and middle
+  click tabs, click the toolbar buttons and the context/namespace selectors,
+  wheel everywhere. Mouse events are forwarded to programs in shells that ask
+  for them.
+- **Read-only mode** (`--read-only`) disables everything that changes the
+  cluster: safe for production clusters.
+
+## Install
+
+Download the archive for your system from the
+[latest release](https://github.com/dedo1911/kube-periscope/releases/latest)
+(Linux, macOS and Windows, amd64 and arm64), extract it and put `kscope`
+somewhere on your `$PATH`.
+
+With Homebrew (macOS and Linux):
+
+```bash
+brew tap dedo1911/kube-periscope https://github.com/dedo1911/kube-periscope
+brew install dedo1911/kube-periscope/kscope
+```
+
+Use the full name the first time: Homebrew does not load casks from
+third-party taps by their short name until they are trusted, and installing by
+full name trusts it. Afterwards `brew upgrade kscope` keeps it up to date.
+
+With Go:
+
+```bash
+go install github.com/dedo1911/kube-periscope/cmd/kscope@latest
+```
+
+If you download the macOS binary by hand, clear its quarantine flag first:
+`xattr -d com.apple.quarantine kscope` (Homebrew does this for you).
+
+## Usage
+
+```bash
+kscope                       # current context, the context's namespace
+kscope --context staging -A  # another context, all namespaces
+kscope -n kube-system        # start in a namespace
+kscope --read-only           # look, don't touch
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--context` | kubeconfig context (default: current context) |
+| `-n`, `--namespace` | namespace to show (default: the context's namespace) |
+| `-A`, `--all-namespaces` | start with all namespaces |
+| `--kubeconfig` | kubeconfig file (default: `$KUBECONFIG` or `~/.kube/config`) |
+| `--read-only` | disable edit, delete, scale, restart, shell and cordon |
+| `--no-mouse` | keep the terminal's own text selection |
+| `--version` | print the version |
+
+Authentication works as in `kubectl`: client certificates, tokens and exec
+plugins (cloud providers, OIDC) from your kubeconfig.
+
+### Keys
+
+Press `?` inside Periscope for the full list.
+
+| Where | Keys |
+| --- | --- |
+| Everywhere | `tab`/`esc` sidebar ⇄ tabs · `:` go to any resource · `c` context · `n` namespace · `A` all namespaces · `1`–`9` tabs · `[` `]` previous/next tab · `x` close tab · `P` port-forwards · `ctrl+b` hide sidebar · `q` quit |
+| Sidebar | `↑↓` move · `←→` collapse/expand · `enter` open · `o` open in a new tab · `/` filter |
+| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `l` logs · `s` shell · `f` port-forward · `S` scale · `R` restart · `ctrl+d` delete · `C`/`U` cordon/uncordon · `/` filter · `w` wide · `o`/`O` sort |
+| YAML, describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways · logs: `f` follow, `t` timestamps, `p` previous, `c` container |
+| Shell | every key goes to the container; `ctrl+g` introduces a command: `ctrl+g s` sidebar, `ctrl+g x` close, `ctrl+g u` scroll history, `ctrl+g ?` help |
+
+## Building
+
+```bash
+go build -o kscope ./cmd/kscope
+go test ./...
+```
+
+Releases are built by GoReleaser when a `v*` tag is pushed; the Homebrew cask
+in `Casks/` is updated by the release job.

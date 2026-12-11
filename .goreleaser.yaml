@@ -1,0 +1,78 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: kscope
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: kscope
+    main: ./cmd/kscope
+    binary: kscope
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+
+archives:
+  - id: kscope
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - README.md
+
+homebrew_casks:
+  - name: kscope
+    binaries: [kscope]
+    homepage: https://github.com/dedo1911/kube-periscope
+    description: "Periscope: terminal UI for Kubernetes with a Lens-like sidebar and tabs"
+    # The tap lives in this same repository (Casks/), so the release job can
+    # publish it with its own GITHUB_TOKEN:
+    #   brew tap dedo1911/kube-periscope https://github.com/dedo1911/kube-periscope
+    #   brew install dedo1911/kube-periscope/kscope   (full name: trusts the cask)
+    repository:
+      owner: dedo1911
+      name: kube-periscope
+      branch: main
+      token: "{{ .Env.GITHUB_TOKEN }}"
+    directory: Casks
+    commit_author:
+      name: github-actions[bot]
+      email: 41898282+github-actions[bot]@users.noreply.github.com
+    commit_msg_template: "chore(brew): update kscope cask to {{ .Tag }} [skip ci]"
+    skip_upload: auto
+    hooks:
+      post:
+        # The binaries are not signed/notarized: without this macOS refuses to
+        # run a binary downloaded by Homebrew.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/kscope"]
+          end
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+
+release:
+  github:
+    owner: dedo1911
+    name: kube-periscope
+  name_template: "v{{ .Version }}"

@@ -1,0 +1,217 @@
+package ui
+
+import (
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+// Update implements tea.Model.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		m.resizeAll()
+		return m, nil
+	case dirtyMsg:
+		return m, waitDirty(m.dirty)
+	case tickMsg:
+		return m, tick() // redraw ages and port-forward states
+	case clearStatusMsg:
+		if msg.seq == m.statusSeq {
+			m.status = ""
+		}
+		return m, nil
+	case statusMsg:
+		return m, m.setStatus(msg.text, msg.err)
+	case cmdMsg:
+		return m, msg.fn(m)
+	case connectedMsg:
+		return m, m.onConnected(msg)
+	case listUpdateMsg:
+		if l, ok := m.tabByID(msg.tab).(*listTab); ok {
+			l.apply(msg.u)
+		}
+		return m, nil
+	case textMsg:
+		if t, ok := m.tabByID(msg.tab).(*textTab); ok {
+			t.loaded(msg.text, msg.err)
+		}
+		return m, nil
+	case editDoneMsg:
+		return m, m.editDone(msg)
+	case pfEndedMsg:
+		// Forwards stopped by the user are already gone from the list.
+		for _, f := range m.forwards {
+			if f == msg.f {
+				return m, m.setStatus("port-forward ended: "+msg.f.String(), true)
+			}
+		}
+		return m, nil
+	case tea.KeyMsg:
+		return m, m.handleKey(msg)
+	case tea.MouseMsg:
+		return m, m.handleMouse(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) handleKey(k tea.KeyMsg) tea.Cmd {
+	if m.overlay != nil {
+		done, cmd := m.overlay.key(m, k)
+		if done {
+			m.overlay = nil
+		}
+		return cmd
+	}
+	// Shell tabs get every key except the prefix.
+	if t, ok := m.activeTab().(*termTab); ok && m.focus == focusMain {
+		return m.handleTermKey(t, k)
+	}
+	// Fast typing can deliver several runes in one event ("/web"): handle
+	// them one by one so that commands and text input both work.
+	if k.Type == tea.KeyRunes && len(k.Runes) > 1 && !k.Paste {
+		var cmds []tea.Cmd
+		for _, r := range k.Runes {
+			cmds = append(cmds, m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: k.Alt}))
+		}
+		return tea.Batch(cmds...)
+	}
+	if m.focus == focusSidebar {
+		if handled, cmd := m.sidebar.key(m, k); handled {
+			return cmd
+		}
+	} else if t := m.activeTab(); t != nil {
+		if handled, cmd := t.key(m, k); handled {
+			return cmd
+		}
+	}
+	return m.globalKey(k)
+}
+
+// globalKey handles the keys shared by the sidebar and every tab except
+// shells.
+func (m *Model) globalKey(k tea.KeyMsg) tea.Cmd {
+	if k.Alt && k.Type == tea.KeyRunes && len(k.Runes) == 1 {
+		switch r := k.Runes[0]; {
+		case r >= '1' && r <= '9':
+			m.selectTab(int(r - '1'))
+			return nil
+		}
+	}
+	switch key := k.String(); key {
+	case "q", "ctrl+c":
+		return m.quit()
+	case "?", "f1":
+		m.overlay = newHelp()
+	case "tab", "esc":
+		m.toggleFocus()
+	case "ctrl+b":
+		m.showSidebar = !m.showSidebar
+		if !m.showSidebar {
+			m.focus = focusMain
+		}
+		m.resizeAll()
+	case "[", "ctrl+left", "shift+tab":
+		m.moveTab(-1)
+	case "]", "ctrl+right":
+		m.moveTab(1)
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		m.selectTab(int(key[0] - '1'))
+	case "x", "ctrl+w":
+		m.closeTab(m.active)
+	case ":", "ctrl+p":
+		return m.pickResource()
+	case "c":
+		return m.pickContext()
+	case "n":
+		return m.pickNamespace()
+	case "A":
+		return m.setNamespace("")
+	case "P":
+		m.openForwardsTab()
+	case "ctrl+r":
+		if m.client != nil {
+			return tea.Batch(m.rediscover(), m.setStatus("reloading API resources…", false))
+		}
+		return m.connectCmd(m.opts.Context)
+	}
+	return nil
+}
+
+func (m *Model) toggleFocus() {
+	if m.focus == focusMain {
+		m.focus = focusSidebar
+		if !m.showSidebar {
+			m.showSidebar = true
+			m.resizeAll()
+		}
+	} else if len(m.tabs) > 0 {
+		m.focus = focusMain
+	}
+}
+
+// handleTermKey: in a shell every key goes to the remote program, except
+// ctrl+g which introduces a Periscope command (as in go-hopper).
+func (m *Model) handleTermKey(t *termTab, k tea.KeyMsg) tea.Cmd {
+	if t.scrolling {
+		t.scrollKey(m, k)
+		return nil
+	}
+	if m.prefix {
+		m.prefix = false
+		switch key := k.String(); key {
+		case PrefixKey:
+			t.sess.Write([]byte{0x07})
+		case "s", "tab", "esc":
+			m.toggleFocus()
+		case "n", "l", "right", "]":
+			m.moveTab(1)
+		case "p", "h", "left", "[":
+			m.moveTab(-1)
+		case "u", "pgup":
+			if t.sess.AltScreen() {
+				return m.setStatus("no history while a full-screen program is running", true)
+			}
+			t.scrolling = true
+			_, rows := m.contentSize()
+			t.sess.ScrollBy(rows - 1)
+		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+			m.selectTab(int(key[0] - '1'))
+		case "x", "w":
+			m.closeTab(m.active)
+		case "r":
+			t.restart()
+		case "b", "z":
+			m.showSidebar = !m.showSidebar
+			m.resizeAll()
+		case ":":
+			return m.pickResource()
+		case "?":
+			m.overlay = newHelp()
+		case "q":
+			return m.quit()
+		}
+		return nil
+	}
+	if k.String() == PrefixKey {
+		m.prefix = true
+		return nil
+	}
+	if k.Alt && k.Type == tea.KeyRunes && len(k.Runes) == 1 && k.Runes[0] >= '1' && k.Runes[0] <= '9' {
+		m.selectTab(int(k.Runes[0] - '1'))
+		return nil
+	}
+	if dead, _ := t.sess.Exited(); dead {
+		switch k.String() {
+		case "enter", "r":
+			t.restart()
+		case "x", "q", "esc":
+			m.closeTab(m.active)
+		}
+		return nil
+	}
+	modes := t.sess.Modes()
+	if b := keyBytes(k, modes.AppCursor, modes.BracketedPaste); len(b) > 0 {
+		t.sess.Write(b)
+	}
+	return nil
+}

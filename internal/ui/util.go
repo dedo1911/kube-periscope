@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"strings"
 	"time"
 	"unicode"
@@ -186,4 +187,35 @@ func parseHumanDuration(s string) float64 {
 		}
 	}
 	return total + n
+}
+
+// quantityValue turns a displayed quantity into a number for sorting:
+// "250m" → 0.25, "1.5Gi" → bytes, "12Ki/s", "42% ███" → 42, "3/110" → 3.
+func quantityValue(s string) float64 {
+	s = strings.TrimSpace(s)
+	s = strings.TrimSuffix(s, "/s")
+	n, i := leadingNumber(s)
+	if i < len(s) && s[i] == '.' {
+		frac, j := leadingNumber(s[i+1:])
+		if j > 0 {
+			n += frac / math.Pow(10, float64(j))
+			i += 1 + j
+		}
+	}
+	if i == 0 {
+		return -1 // "-", "<none>": below every value
+	}
+	switch rest := s[i:]; {
+	case strings.HasPrefix(rest, "Ki"):
+		n *= 1 << 10
+	case strings.HasPrefix(rest, "Mi"):
+		n *= 1 << 20
+	case strings.HasPrefix(rest, "Gi"):
+		n *= 1 << 30
+	case strings.HasPrefix(rest, "Ti"):
+		n *= 1 << 40
+	case strings.HasPrefix(rest, "m"):
+		n /= 1000
+	}
+	return n
 }

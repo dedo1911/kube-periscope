@@ -7,11 +7,13 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dedo1911/kube-periscope/internal/kube"
+	"github.com/dedo1911/kube-periscope/internal/metrics"
 )
 
 type focusArea int
@@ -77,6 +79,13 @@ type Model struct {
 	tabs    []tab
 	active  int
 	nextID  int
+
+	prom        *metrics.Prometheus // nil: none found (or not looked for yet)
+	promChecked bool
+	promPending bool
+
+	alertmanager *kube.ServiceRef
+	opencost     *kube.ServiceRef
 
 	forwards []*kube.Forward
 	nextPF   int
@@ -232,12 +241,13 @@ func (m *Model) onConnected(msg connectedMsg) tea.Cmd {
 		}
 	}
 	m.sidebar.setCatalog(m.catalog)
+	m.sidebar.setExtensions(m.extensionViews())
 	if len(m.tabs) == 0 {
 		if r, ok := m.catalog.Find("pods"); ok {
 			m.openList(r, false)
 		}
 	}
-	return m.setStatus("connected to "+m.client.Context, false)
+	return tea.Batch(m.detectServices(), m.setStatus("connected to "+m.client.Context, false))
 }
 
 // switchContext closes everything and connects to another context.
@@ -251,6 +261,8 @@ func (m *Model) switchContext(name string) tea.Cmd {
 	m.tabs, m.active = nil, 0
 	m.stopForwards()
 	m.client, m.catalog = nil, nil
+	m.prom, m.promChecked, m.promPending = nil, false, false
+	m.alertmanager, m.opencost = nil, nil
 	m.sidebar.setCatalog(nil)
 	m.connecting = true
 	m.opts.Context = name
@@ -276,15 +288,25 @@ func (m *Model) rediscover() tea.Cmd {
 // setNamespace changes the namespace of every open list (as in Lens).
 func (m *Model) setNamespace(ns string) tea.Cmd {
 	m.ns = ns
+	var cmds []tea.Cmd
 	for _, t := range m.tabs {
-		if l, ok := t.(*listTab); ok && l.res.Namespaced {
-			l.retarget(m, ns)
+		switch t := t.(type) {
+		case *listTab:
+			if t.res.Namespaced {
+				t.retarget(m, ns)
+			}
+		case *topTab:
+			cmds = append(cmds, t.retargetNS(m, ns))
+		case *helmTab:
+			cmds = append(cmds, t.retargetNS(m, ns))
+		case *dashTab:
+			cmds = append(cmds, t.fetch(m))
 		}
 	}
 	if ns == "" {
-		return m.setStatus("all namespaces", false)
+		return tea.Batch(append(cmds, m.setStatus("all namespaces", false))...)
 	}
-	return m.setStatus("namespace "+ns, false)
+	return tea.Batch(append(cmds, m.setStatus("namespace "+ns, false))...)
 }
 
 func (m *Model) nsLabel() string {
@@ -514,7 +536,13 @@ func (m *Model) pickResource() tea.Cmd {
 		index[label] = r
 	}
 	sort.Slice(items, func(i, j int) bool { return naturalLess(items[i], items[j]) })
-	items = append([]string{"› Switch context", "› Switch namespace", "› Port forwards"}, items...)
+	items = append([]string{"› Switch context", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› Extensions"}, items...)
+	for _, v := range m.extensionViews() {
+		if v.key != "extensions" {
+			items = append(items, "› "+v.label)
+			index["› "+v.label] = kube.Resource{Name: "view:" + v.key}
+		}
+	}
 	m.overlay = newPicker("Go to resource", items, "", false, func(m *Model, v string) tea.Cmd {
 		switch v {
 		case "› Switch context":
@@ -524,6 +552,17 @@ func (m *Model) pickResource() tea.Cmd {
 		case "› Port forwards":
 			m.openForwardsTab()
 			return nil
+		case "› Top nodes":
+			return m.openTop(true, "")
+		case "› Top pods":
+			return m.openTop(false, "")
+		case "› Overview":
+			return m.openOverview()
+		case "› Extensions":
+			return m.openExtension("extensions")
+		}
+		if r, ok := index[v]; ok && strings.HasPrefix(r.Name, "view:") {
+			return m.openView(strings.TrimPrefix(r.Name, "view:"))
 		}
 		if r, ok := index[v]; ok {
 			m.openList(r, false)
@@ -543,4 +582,35 @@ func joinComma(s []string) string {
 		out += x
 	}
 	return out
+}
+
+// openView opens a built-in view by key.
+func (m *Model) openView(key string) tea.Cmd {
+	switch key {
+	case "top-nodes":
+		return m.openTop(true, "")
+	case "top-pods":
+		return m.openTop(false, "")
+	case "overview":
+		return m.openOverview()
+	}
+	return m.openExtension(key)
+}
+
+// activeViewKey is the key of the built-in view in the active tab.
+func (m *Model) activeViewKey() string {
+	switch t := m.activeTab().(type) {
+	case *topTab:
+		if t.nodes {
+			return "top-nodes"
+		}
+		if t.node == "" {
+			return "top-pods"
+		}
+	case *dashTab:
+		return t.dashKey
+	case *helmTab:
+		return "ext-helm"
+	}
+	return ""
 }

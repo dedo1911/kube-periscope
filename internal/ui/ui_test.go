@@ -353,3 +353,33 @@ func TestHelpers(t *testing.T) {
 		t.Errorf("overlayAt: %q", got)
 	}
 }
+
+func TestListHorizontalScroll(t *testing.T) {
+	m := testModel(t)
+	l := openPods(t, m)
+	tb := podsTable()
+	for i := range tb.Rows {
+		tb.Rows[i].Cells[2] = strings.Repeat("long-message-", 20) + "END"
+	}
+	m.Update(listUpdateMsg{tab: l.id(), u: kube.Update{Table: tb}})
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	l.toggleWide()
+	m.View()
+	if l.maxX == 0 {
+		t.Fatal("columns wider than the screen must be scrollable")
+	}
+	for range 100 {
+		m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	}
+	m.View()
+	if l.xoff != l.maxX {
+		t.Errorf("xoff = %d, want %d", l.xoff, l.maxX)
+	}
+	if !contains(screen(m), "END") {
+		t.Error("the end of the last column is not visible after scrolling right")
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyLeft})
+	if l.xoff != l.maxX-8 {
+		t.Errorf("left: xoff = %d", l.xoff)
+	}
+}

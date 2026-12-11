@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -15,6 +16,13 @@ const (
 	kindYAML textKind = iota
 	kindDescribe
 )
+
+func (t *textTab) mode() string {
+	if t.loader != nil {
+		return t.customMode
+	}
+	return t.kind.mode()
+}
 
 func (k textKind) mode() string {
 	if k == kindYAML {
@@ -40,6 +48,27 @@ type textTab struct {
 	v        viewer
 	buttons  []button
 	btnSpans [][2]int
+
+	// custom content (helm values, alerts, ...): no edit/describe/yaml
+	loader      func(ctx context.Context) (string, error)
+	customTitle string
+	customMode  string
+}
+
+// openCustomText opens (or refreshes) a read-only text tab with content
+// from loader.
+func (m *Model) openCustomText(title, mode string, loader func(ctx context.Context) (string, error)) tea.Cmd {
+	for i, t := range m.tabs {
+		if tt, ok := t.(*textTab); ok && tt.loader != nil && tt.customTitle == title {
+			m.active = i
+			m.focus = focusMain
+			tt.loader = loader
+			return tt.load(m)
+		}
+	}
+	t := &textTab{tabID: m.newID(), loader: loader, customTitle: title, customMode: mode, v: newViewer()}
+	m.addTab(t)
+	return t.load(m)
 }
 
 func newTextTab(m *Model, kind textKind, r kube.Resource, ns, name string) (*textTab, tea.Cmd) {
@@ -50,6 +79,9 @@ func newTextTab(m *Model, kind textKind, r kube.Resource, ns, name string) (*tex
 func (t *textTab) id() int { return t.tabID }
 
 func (t *textTab) title() string {
+	if t.loader != nil {
+		return t.customTitle
+	}
 	prefix := "yaml"
 	if t.kind == kindDescribe {
 		prefix = "describe"
@@ -58,6 +90,9 @@ func (t *textTab) title() string {
 }
 
 func (t *textTab) boxTitle(m *Model) string {
+	if t.loader != nil {
+		return t.customMode + " · " + t.customTitle
+	}
 	s := t.kind.mode() + " · " + strings.ToLower(t.res.Kind) + "/" + t.name
 	if t.ns != "" {
 		s += " · " + t.ns
@@ -66,6 +101,16 @@ func (t *textTab) boxTitle(m *Model) string {
 }
 
 func (t *textTab) load(m *Model) tea.Cmd {
+	if t.loader != nil {
+		t.loading = true
+		id, loader := t.tabID, t.loader
+		return func() tea.Msg {
+			ctx, cancel := contextTimeout(60 * time.Second)
+			defer cancel()
+			s, err := loader(ctx)
+			return textMsg{tab: id, text: s, err: err}
+		}
+	}
 	if m.client == nil {
 		return nil
 	}
@@ -107,6 +152,11 @@ func (t *textTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	switch k.String() {
 	case "r", "ctrl+r":
 		return true, t.load(m)
+	}
+	if t.loader != nil {
+		return false, nil
+	}
+	switch k.String() {
 	case "e":
 		return true, m.edit(t.res, t.row())
 	case "y":
@@ -132,6 +182,9 @@ func (t *textTab) hints(m *Model) []string {
 		h = append(h, keyHint("n/N", "next/prev"))
 	}
 	h = append(h, keyHint("w", "wrap"), keyHint("r", "reload"))
+	if t.loader != nil {
+		return h
+	}
 	if !m.opts.ReadOnly {
 		h = append(h, keyHint("e", "edit"))
 	}
@@ -152,22 +205,26 @@ func (t *textTab) lines(m *Model, w, h int, focused bool) []string {
 			return t.v.search.Focus()
 		}},
 	}
-	if !m.opts.ReadOnly {
+	if t.loader != nil {
+		// custom content: reload, wrap and search only
+	} else if !m.opts.ReadOnly {
 		t.buttons = append(t.buttons, button{label: "✎ edit", act: func(m *Model) tea.Cmd { return m.edit(t.res, t.row()) }})
 	}
 	other := "describe"
 	if t.kind == kindDescribe {
 		other = "yaml"
 	}
-	t.buttons = append(t.buttons,
-		button{label: other, act: func(m *Model) tea.Cmd {
-			if t.kind == kindDescribe {
-				return m.openText(kindYAML, t.res, t.row())
-			}
-			return m.openText(kindDescribe, t.res, t.row())
-		}},
-		button{label: "actions ▾", act: func(m *Model) tea.Cmd { return m.openActionMenuFor(t.res, t.row(), -1, -1) }},
-	)
+	if t.loader == nil {
+		t.buttons = append(t.buttons,
+			button{label: other, act: func(m *Model) tea.Cmd {
+				if t.kind == kindDescribe {
+					return m.openText(kindYAML, t.res, t.row())
+				}
+				return m.openText(kindDescribe, t.res, t.row())
+			}},
+			button{label: "actions ▾", act: func(m *Model) tea.Cmd { return m.openActionMenuFor(t.res, t.row(), -1, -1) }},
+		)
+	}
 	var bar string
 	if t.v.searching {
 		t.v.search.Width = max(min(w/2, 40), 10)
@@ -204,7 +261,7 @@ func (t *textTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {
 			return t.buttons[i].act(m)
 		}
 	}
-	if e.Button == tea.MouseButtonRight {
+	if e.Button == tea.MouseButtonRight && t.loader == nil {
 		return m.openActionMenuFor(t.res, t.row(), e.X, e.Y)
 	}
 	return nil

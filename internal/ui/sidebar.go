@@ -20,6 +20,7 @@ const (
 	nodeGroup
 	nodeItem
 	nodeForwards
+	nodeView // a built-in view: overview, top, extension dashboards
 )
 
 type node struct {
@@ -32,13 +33,14 @@ type node struct {
 
 // sidebar is the resource tree.
 type sidebar struct {
-	catalog   *kube.Catalog
-	expanded  map[string]bool
-	visible   []node
-	cursor    int
-	offset    int
-	filter    textinput.Model
-	filtering bool
+	catalog    *kube.Catalog
+	extensions []viewDef
+	expanded   map[string]bool
+	visible    []node
+	cursor     int
+	offset     int
+	filter     textinput.Model
+	filtering  bool
 
 	lastClick time.Time
 	lastIdx   int
@@ -98,6 +100,11 @@ func (s *sidebar) rebuild() {
 	filtered := len(terms) > 0
 	for _, sec := range s.catalog.Sections {
 		var children []node
+		for _, v := range viewsFor(sec.Name, s.catalog) {
+			if !filtered || matchText(v.label, terms) {
+				children = append(children, node{kind: nodeView, label: v.label, key: v.key, depth: 1})
+			}
+		}
 		for _, r := range sec.Resources {
 			if !filtered || match(r) {
 				children = append(children, node{kind: nodeItem, label: r.Display(), res: r, depth: 1})
@@ -125,6 +132,9 @@ func (s *sidebar) rebuild() {
 		s.visible = append(s.visible, node{kind: nodeSection, label: sec.Name, key: sec.Name})
 		if filtered || s.expanded[sec.Name] {
 			s.visible = append(s.visible, children...)
+		}
+		if sec.Name == "Cluster" {
+			s.addExtensions(filtered, terms)
 		}
 	}
 	if !filtered {
@@ -187,6 +197,8 @@ func (s *sidebar) activate(m *Model, newTab bool) tea.Cmd {
 		m.openList(n.res, newTab)
 	case nodeForwards:
 		m.openForwardsTab()
+	case nodeView:
+		return m.openView(n.key)
 	}
 	return nil
 }
@@ -347,6 +359,13 @@ func (s *sidebar) lines(m *Model, w, h int, focused bool) []string {
 			} else {
 				text = label
 			}
+		case nodeView:
+			label := strings.Repeat("  ", n.depth) + "◆ " + n.label
+			if m.activeViewKey() == n.key {
+				text = styleAccent.Render(label)
+			} else {
+				text = label
+			}
 		case nodeForwards:
 			label := "⇄ Port Forwards"
 			if c := m.activeForwards(); c > 0 {
@@ -410,4 +429,47 @@ func (s *sidebar) mouse(m *Model, e tea.MouseMsg, bodyBottom int) tea.Cmd {
 		return s.activate(m, true)
 	}
 	return nil
+}
+
+type viewDef struct{ key, label string }
+
+// viewsFor lists the built-in views shown at the top of a section.
+func viewsFor(section string, c *kube.Catalog) []viewDef {
+	switch section {
+	case "Cluster":
+		return []viewDef{{"overview", "Overview"}, {"top-nodes", "Top Nodes"}, {"top-pods", "Top Pods"}}
+	}
+	return nil
+}
+
+func matchText(s string, terms []string) bool {
+	l := strings.ToLower(s)
+	for _, t := range terms {
+		if !strings.Contains(l, t) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *sidebar) setExtensions(v []viewDef) {
+	s.extensions = v
+	s.rebuild()
+}
+
+// addExtensions appends the Extensions section (after Cluster).
+func (s *sidebar) addExtensions(filtered bool, terms []string) {
+	var children []node
+	for _, v := range s.extensions {
+		if !filtered || matchText(v.label, terms) {
+			children = append(children, node{kind: nodeView, label: v.label, key: v.key, depth: 1})
+		}
+	}
+	if len(children) == 0 {
+		return
+	}
+	s.visible = append(s.visible, node{kind: nodeSection, label: "Extensions", key: "Extensions"})
+	if filtered || s.expanded["Extensions"] {
+		s.visible = append(s.visible, children...)
+	}
 }

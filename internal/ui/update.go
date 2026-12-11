@@ -36,6 +36,54 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			t.loaded(msg.text, msg.err)
 		}
 		return m, nil
+	case extDetectedMsg:
+		if msg.client == m.client {
+			m.alertmanager, m.opencost = msg.alertmanager, msg.opencost
+			m.sidebar.setExtensions(m.extensionViews())
+		}
+		return m, nil
+	case dashMsg:
+		if t, ok := m.tabByID(msg.tab).(*dashTab); ok {
+			return m, t.apply(msg)
+		}
+		return m, nil
+	case dashTickMsg:
+		if t, ok := m.tabByID(msg.tab).(*dashTab); ok {
+			return m, t.fetch(m)
+		}
+		return m, nil
+	case helmMsg:
+		if t, ok := m.tabByID(msg.tab).(*helmTab); ok {
+			return m, t.applyHelm(msg)
+		}
+		return m, nil
+	case helmTickMsg:
+		if t, ok := m.tabByID(msg.tab).(*helmTab); ok {
+			return m, t.fetch(m)
+		}
+		return m, nil
+	case promMsg:
+		return m, m.onProm(msg)
+	case metricsMsg:
+		if t, ok := m.tabByID(msg.tab).(*metricsTab); ok {
+			return m, t.apply(m, msg)
+		}
+		return m, nil
+	case metricsTickMsg:
+		if t, ok := m.tabByID(msg.tab).(*metricsTab); ok && !t.fetching {
+			return m, t.fetch(m)
+		}
+		return m, nil
+	case topMsg:
+		if t, ok := m.tabByID(msg.tab).(*topTab); ok {
+			return m, t.applyTop(m, msg)
+		}
+		return m, nil
+	case topTickMsg:
+		if t, ok := m.tabByID(msg.tab).(*topTab); ok {
+			return m, t.fetch(m)
+		}
+		return m, nil
 	case logPodsMsg:
 		if t, ok := m.tabByID(msg.tab).(*logTab); ok && msg.err == nil {
 			t.setPods(msg.pods)

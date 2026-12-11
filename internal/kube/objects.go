@@ -241,6 +241,7 @@ func (c *Client) Logs(ctx context.Context, ns, pod string, o LogOptions) (io.Rea
 // PodInfo is a pod with its containers, as needed to stream logs.
 type PodInfo struct {
 	Name       string
+	Node       string
 	Running    bool
 	Containers []Container
 }
@@ -290,7 +291,7 @@ func (c *Client) PodInfos(ctx context.Context, r Resource, ns, name string) ([]P
 }
 
 func podInfo(p *corev1.Pod) PodInfo {
-	return PodInfo{Name: p.Name, Running: p.Status.Phase == corev1.PodRunning, Containers: podContainers(p)}
+	return PodInfo{Name: p.Name, Node: p.Spec.NodeName, Running: p.Status.Phase == corev1.PodRunning, Containers: podContainers(p)}
 }
 
 // PodSelector returns the label selector of a workload or service, as a
@@ -323,4 +324,45 @@ func (c *Client) PodSelector(ctx context.Context, r Resource, ns, name string) (
 		return "", fmt.Errorf("%s %s has an empty pod selector", strings.ToLower(r.Kind), name)
 	}
 	return sel.String(), nil
+}
+
+// MergePatch applies a JSON merge patch to an object (annotations, suspend
+// flags, ...).
+func (c *Client) MergePatch(ctx context.Context, r Resource, ns, name string, patch []byte) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	_, err := c.ri(r, ns).Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: "kscope"})
+	return err
+}
+
+// List lists the objects of a resource as unstructured data.
+func (c *Client) List(ctx context.Context, r Resource, ns string) ([]unstructured.Unstructured, error) {
+	var l *unstructured.UnstructuredList
+	var err error
+	if r.Namespaced {
+		l, err = c.Dyn.Resource(r.GVR()).Namespace(ns).List(ctx, metav1.ListOptions{})
+	} else {
+		l, err = c.Dyn.Resource(r.GVR()).List(ctx, metav1.ListOptions{})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return l.Items, nil
+}
+
+// Condition reads a status condition of an unstructured object.
+func Condition(obj map[string]any, typ string) (status, reason, message string, found bool) {
+	conds, _, _ := unstructured.NestedSlice(obj, "status", "conditions")
+	for _, c := range conds {
+		m, ok := c.(map[string]any)
+		if !ok || m["type"] != typ {
+			continue
+		}
+		s, _ := m["status"].(string)
+		r, _ := m["reason"].(string)
+		msg, _ := m["message"].(string)
+		return s, r, msg, true
+	}
+	return "", "", "", false
 }

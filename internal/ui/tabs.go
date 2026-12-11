@@ -31,13 +31,21 @@ func tabMode(t tab) string {
 	case *listTab:
 		return "LIST"
 	case *textTab:
-		return t.kind.mode()
+		return t.mode()
 	case *logTab:
 		return "LOGS"
 	case *termTab:
 		return "SHELL"
 	case *pfTab:
 		return "FORWARDS"
+	case *topTab:
+		return "TOP"
+	case *metricsTab:
+		return "METRICS"
+	case *dashTab:
+		return "DASHBOARD"
+	case *helmTab:
+		return "HELM"
 	}
 	return ""
 }

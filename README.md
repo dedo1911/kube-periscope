@@ -46,6 +46,29 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   `kubectl`.
 - **Edit** in your `$KUBE_EDITOR`/`$EDITOR`, **scale**, rollout **restart**,
   **delete**, **cordon/uncordon**, all behind a confirmation.
+- **Metrics charts** for pods, workloads (deployment, statefulset,
+  daemonset, replicaset, job) and nodes: CPU, memory, network in/out and disk
+  read/write. With Prometheus (found automatically and queried through the
+  API server, no port-forward) the charts show up to 7 days of history;
+  without it, CPU, memory and network are sampled live from the kubelet.
+- **Top Pods** (optionally on one node) and **Top Nodes**: usage against
+  limits and allocatable, requests, pods per node, network and disk rates.
+- **Overview** dashboard: capacity, nodes, pods with problems, workloads not
+  available, recent warning events, firing alerts.
+- **Extensions**, detected automatically:
+  - **Helm**: releases with chart, app version and who manages them (Helm or
+    Flux); values, manifest, history and notes; rollback and uninstall
+    (through the `helm` CLI, with a warning for Flux-managed releases).
+  - **Flux**: readiness of every Flux object, what is not ready or
+    suspended; reconcile, suspend and resume on any Flux object.
+  - **cert-manager**: certificates by expiry, issuer health.
+  - **CloudNativePG**: clusters, instances, primary, last backup, failed
+    backups.
+  - **External Secrets**: what is not synced, store health, force sync.
+  - **KEDA**: ScaledObjects and ScaledJobs, active/paused, pause and resume.
+  - **Prometheus alerts**: firing alerts from Alertmanager by severity.
+  - **OpenCost**: cost by namespace, controller, pod or node over 1, 7 or
+    30 days.
 - **Port-forwards** to pods, services and workloads, listed in their own tab
   (open in the browser, stop).
 - **Mouse support**: click in the sidebar to open, click/double click/right
@@ -102,6 +125,13 @@ kscope --read-only           # look, don't touch
 | `--no-mouse` | keep the terminal's own text selection |
 | `--version` | print the version |
 
+Prometheus is looked up among the cluster's services (a `prometheus` service
+on port 9090, VictoriaMetrics on 8428); set
+`KSCOPE_PROMETHEUS=namespace/service:port` to choose one. Charts need
+cAdvisor and node-exporter metrics (kube-prometheus-stack provides both); the
+user needs `services/proxy` for Prometheus, Alertmanager and OpenCost and
+`nodes/proxy` for the kubelet fallback.
+
 Authentication works as in `kubectl`: client certificates, tokens and exec
 plugins (cloud providers, OIDC) from your kubeconfig.
 
@@ -113,7 +143,11 @@ Press `?` inside Periscope for the full list.
 | --- | --- |
 | Everywhere | `tab`/`esc` sidebar ⇄ tabs · `:` go to any resource · `c` context · `n` namespace · `A` all namespaces · `1`–`9` tabs · `[` `]` previous/next tab · `x` close tab · `P` port-forwards · `ctrl+b` hide sidebar · `q` quit |
 | Sidebar | `↑↓` move · `←→` collapse/expand · `enter` open · `o` open in a new tab · `/` filter |
-| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `l` logs · `s` shell · `f` port-forward · `S` scale · `R` restart · `ctrl+d` delete · `C`/`U` cordon/uncordon · `/` filter · `w` wide · `o`/`O` sort |
+| Overview & extensions | sidebar *Cluster* → Overview, Top Nodes, Top Pods · sidebar *Extensions* · `:` lists them too |
+| Metrics | `M` on a pod, workload or node · `-`/`+` time range · `T` on a node: its top pods |
+| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `l` logs · `s` shell · `f` port-forward · `S` scale · `R` restart · `ctrl+d` delete · `C`/`U` cordon/uncordon · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
+| Flux, ESO, KEDA objects | `R` reconcile / force sync · `S` suspend / pause · `U` resume |
+| Helm releases | `enter` summary · `v` values · `y` manifest · `h` history · `R` rollback · `ctrl+d` uninstall |
 | YAML, describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways |
 | Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams |
 | Shell | every key goes to the container; `ctrl+g` introduces a command: `ctrl+g s` sidebar, `ctrl+g x` close, `ctrl+g u` scroll history, `ctrl+g ?` help |

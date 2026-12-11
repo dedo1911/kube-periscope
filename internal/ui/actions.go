@@ -43,6 +43,9 @@ func defaultActionLabel(r kube.Resource) string {
 
 // actionsFor lists the actions available on row of resource r.
 func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
+	if isHelm(r) {
+		return helmActions(m, row)
+	}
 	var as []action
 	if r.Is("", "namespaces") {
 		as = append(as, action{keys: []string{"enter"}, label: "Use namespace", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
@@ -62,6 +65,14 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 			return m.openText(kindYAML, r, row)
 		}},
 	)
+	if hasMetrics(r) {
+		as = append(as, action{keys: []string{"M"}, label: "Metrics", hint: true, run: (*Model).openMetrics})
+	}
+	if r.Is("", "nodes") {
+		as = append(as, action{keys: []string{"T"}, label: "Top pods on node", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+			return m.openTop(false, row.Name)
+		}})
+	}
 	if hasPods(r) {
 		as = append(as,
 			action{keys: []string{"l"}, label: "Logs", hint: true, run: (*Model).openLogs},
@@ -70,6 +81,32 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	}
 	if r.Is("", "pods") || r.Is("", "services") || workloadsWithPods[r.ID()] && !r.Is("batch", "jobs") {
 		as = append(as, action{keys: []string{"f"}, label: "Port forward…", run: (*Model).portForward})
+	}
+	if isFlux(r) {
+		as = append(as,
+			action{keys: []string{"R"}, label: "Reconcile", write: true, hint: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+				return m.fluxPatch(r, row, "reconcile")
+			}},
+			action{keys: []string{"S"}, label: "Suspend", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+				return m.fluxPatch(r, row, "suspend")
+			}},
+			action{keys: []string{"U"}, label: "Resume", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+				return m.fluxPatch(r, row, "resume")
+			}},
+		)
+	}
+	if isESO(r) {
+		as = append(as, action{keys: []string{"R"}, label: "Force sync", write: true, hint: true, run: (*Model).esoSync})
+	}
+	if isKEDA(r) {
+		as = append(as,
+			action{keys: []string{"S"}, label: "Pause autoscaling", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+				return m.kedaPause(r, row, true)
+			}},
+			action{keys: []string{"U"}, label: "Resume autoscaling", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
+				return m.kedaPause(r, row, false)
+			}},
+		)
 	}
 	if r.Can("update") {
 		as = append(as, action{keys: []string{"e"}, label: "Edit", write: true, hint: true, run: (*Model).edit})

@@ -41,12 +41,15 @@ type listTab struct {
 	sortCol string
 	desc    bool
 	wide    bool
+	xoff    int // horizontal scroll, in cells
+	maxX    int // largest useful xoff, from the last render
 
 	filter    textinput.Model
 	filtering bool
 
 	btnSpans  [][2]int
 	buttons   []button
+	extra     []button // tab-specific buttons shown before the standard ones
 	headSpans [][2]int
 	lastClick time.Time
 	lastRow   int
@@ -55,13 +58,17 @@ type listTab struct {
 // List layout (content rows): 0 toolbar, 1 column header, >=2 rows.
 const listRowsY = 2
 
-func newListTab(m *Model, r kube.Resource) *listTab {
+func newListFilter() textinput.Model {
 	ti := textinput.New()
 	ti.Prompt = "/ "
 	ti.Placeholder = "filter"
 	ti.PromptStyle = styleAccent
 	ti.PlaceholderStyle = styleDim
-	l := &listTab{tabID: m.newID(), res: r, filter: ti, sortCol: "", lastRow: -1}
+	return ti
+}
+
+func newListTab(m *Model, r kube.Resource) *listTab {
+	l := &listTab{tabID: m.newID(), res: r, filter: newListFilter(), sortCol: "", lastRow: -1}
 	if r.Is("", "events") {
 		l.sortCol, l.desc = "Last Seen", false
 	}
@@ -167,8 +174,7 @@ func (l *listTab) buildColumns() {
 		} else if c.Type == "integer" || c.Type == "number" {
 			col.sortKey = func(r kube.Row) float64 {
 				if i < len(r.Cells) {
-					n, _ := leadingNumber(r.Cells[i])
-					return n
+					return quantityValue(r.Cells[i])
 				}
 				return 0
 			}
@@ -391,6 +397,10 @@ func (l *listTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 			return true, nil
 		}
 		return false, nil
+	case "left":
+		l.xoff = max(l.xoff-8, 0)
+	case "right":
+		l.xoff = min(l.xoff+8, l.maxX)
 	case "w":
 		l.toggleWide()
 	case "o":
@@ -427,7 +437,11 @@ func (l *listTab) hints(m *Model) []string {
 			}
 		}
 	}
-	return append(h, keyHint("/", "filter"), keyHint("w", "wide"))
+	h = append(h, keyHint("/", "filter"), keyHint("w", "wide"))
+	if l.maxX > 0 {
+		h = append(h, keyHint("←→", "scroll"))
+	}
+	return h
 }
 
 // status color of a row, by its Status/Ready columns.
@@ -477,18 +491,25 @@ func (l *listTab) rowStyle(r kube.Row) (lipgloss.Style, bool) {
 func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 	out := make([]string, 0, h)
 	// toolbar
-	l.buttons = []button{
+	l.buttons = append(append([]button(nil), l.extra...), []button{
 		{label: "/ " + orDefault(l.filter.Value(), "filter"), on: l.filtering || l.filter.Value() != "", act: func(m *Model) tea.Cmd { return l.startFilter() }},
 		{label: "wide", on: l.wide, act: func(m *Model) tea.Cmd { l.toggleWide(); return nil }},
 		{label: "actions ▾", act: func(m *Model) tea.Cmd { return m.openActionMenu(l, -1, -1) }},
-	}
+	}...)
 	var bar string
 	if l.filtering {
+		// the filter input replaces its button
+		fi := len(l.extra)
 		l.filter.Width = max(min(w/2, 40), 10)
-		bar = l.filter.View() + " "
-		b, spans := renderButtons(l.buttons[1:], ansi.StringWidth(bar))
-		l.btnSpans = append([][2]int{{0, ansi.StringWidth(bar)}}, spans...)
-		bar += b
+		pre, preSpans := renderButtons(l.buttons[:fi], 0)
+		if pre != "" {
+			pre += " "
+		}
+		in := l.filter.View() + " "
+		x0 := ansi.StringWidth(pre)
+		post, postSpans := renderButtons(l.buttons[fi+1:], x0+ansi.StringWidth(in))
+		l.btnSpans = append(append(preSpans, [2]int{x0, x0 + ansi.StringWidth(in)}), postSpans...)
+		bar = pre + in + post
 	} else {
 		bar, l.btnSpans = renderButtons(l.buttons, 0)
 	}
@@ -502,6 +523,16 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 		info = styleDim.Render("polling")
 	default:
 		info = styleOK.Render("● live")
+	}
+	if l.maxX > 0 {
+		arrows := "◂ ▸"
+		switch {
+		case l.xoff == 0:
+			arrows = "  ▸"
+		case l.xoff >= l.maxX:
+			arrows = "◂  "
+		}
+		info += "  " + styleAccent.Render(arrows)
 	}
 	out = append(out, fit(bar+"  "+info, w))
 
@@ -524,13 +555,16 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 	}
 	for i := range widths {
 		limit := 50
-		if i == 0 || l.cols[i].name == "Name" {
+		switch {
+		case l.wide:
+			limit = 400 // wide: full values, scroll sideways with ←→
+		case i == 0 || l.cols[i].name == "Name":
 			limit = max(w/2, 20)
 		}
 		widths[i] = min(widths[i], limit)
 	}
 	// The last column (often a message) gets whatever room is left.
-	if n := len(l.cols); n > 0 {
+	if n := len(l.cols); n > 0 && !l.wide {
 		used := 1
 		for _, wd := range widths[:n-1] {
 			used += wd + 2
@@ -561,7 +595,19 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 		l.headSpans[i] = [2]int{x, x + widths[i]}
 		x += widths[i] + 2
 	}
-	out = append(out, fit(hb.String(), w))
+	l.maxX = max(x-w, 0)
+	l.xoff = min(max(l.xoff, 0), l.maxX)
+	cut := func(s string) string {
+		if l.xoff > 0 {
+			s = ansi.TruncateLeft(s, l.xoff, "")
+		}
+		return fit(s, w)
+	}
+	for i := range l.headSpans {
+		l.headSpans[i][0] -= l.xoff
+		l.headSpans[i][1] -= l.xoff
+	}
+	out = append(out, cut(hb.String()))
 
 	listH := max(h-listRowsY, 1)
 	if l.cursor < l.offset {
@@ -585,7 +631,7 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 		for ci, c := range l.cols {
 			rb.WriteString(fit(c.cell(r), widths[ci]) + "  ")
 		}
-		line := fit(rb.String(), w)
+		line := cut(rb.String())
 		if i == l.cursor {
 			st := styleSelected
 			if focused {
@@ -608,6 +654,12 @@ func (l *listTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {
 	case tea.MouseButtonWheelDown:
 		l.move(3)
 		return nil
+	case tea.MouseButtonWheelLeft:
+		l.xoff = max(l.xoff-4, 0)
+		return nil
+	case tea.MouseButtonWheelRight:
+		l.xoff = min(l.xoff+4, l.maxX)
+		return nil
 	}
 	if e.Action != tea.MouseActionPress {
 		return nil
@@ -619,12 +671,8 @@ func (l *listTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {
 	switch {
 	case y == 0:
 		if i := hit(l.btnSpans, x); i >= 0 && i < len(l.buttons) {
-			if l.filtering {
-				if i == 0 {
-					return nil
-				}
-				i-- // spans[0] is the input itself
-				return l.buttons[i+1].act(m)
+			if l.filtering && i == len(l.extra) {
+				return nil // click in the filter input
 			}
 			return l.buttons[i].act(m)
 		}

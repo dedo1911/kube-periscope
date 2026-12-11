@@ -65,6 +65,9 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   - **CloudNativePG**: clusters, instances, primary, last backup, failed
     backups.
   - **External Secrets**: what is not synced, store health, force sync.
+  - **LINSTOR** (Piraeus): nodes, storage pool usage, DRBD replicas by
+    claim with what is degraded, Piraeus operator objects. Reads the
+    LINSTOR controller API (port 3370) through the API server.
   - **KEDA**: ScaledObjects and ScaledJobs, active/paused, pause and resume.
   - **Prometheus alerts**: firing alerts from Alertmanager by severity.
   - **OpenCost**: cost by namespace, controller, pod or node over 1, 7 or
@@ -129,7 +132,7 @@ Prometheus is looked up among the cluster's services (a `prometheus` service
 on port 9090, VictoriaMetrics on 8428); set
 `KSCOPE_PROMETHEUS=namespace/service:port` to choose one. Charts need
 cAdvisor and node-exporter metrics (kube-prometheus-stack provides both); the
-user needs `services/proxy` for Prometheus, Alertmanager and OpenCost and
+user needs `services/proxy` for Prometheus, Alertmanager, OpenCost and LINSTOR and
 `nodes/proxy` for the kubelet fallback.
 
 Authentication works as in `kubectl`: client certificates, tokens and exec

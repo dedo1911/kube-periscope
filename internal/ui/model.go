@@ -86,6 +86,7 @@ type Model struct {
 
 	alertmanager *kube.ServiceRef
 	opencost     *kube.ServiceRef
+	linstor      *kube.ServiceRef
 
 	forwards []*kube.Forward
 	nextPF   int
@@ -262,7 +263,7 @@ func (m *Model) switchContext(name string) tea.Cmd {
 	m.stopForwards()
 	m.client, m.catalog = nil, nil
 	m.prom, m.promChecked, m.promPending = nil, false, false
-	m.alertmanager, m.opencost = nil, nil
+	m.alertmanager, m.opencost, m.linstor = nil, nil, nil
 	m.sidebar.setCatalog(nil)
 	m.connecting = true
 	m.opts.Context = name

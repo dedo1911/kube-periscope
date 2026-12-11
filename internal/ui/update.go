@@ -38,7 +38,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case extDetectedMsg:
 		if msg.client == m.client {
-			m.alertmanager, m.opencost = msg.alertmanager, msg.opencost
+			m.alertmanager, m.opencost, m.linstor = msg.alertmanager, msg.opencost, msg.linstor
 			m.sidebar.setExtensions(m.extensionViews())
 		}
 		return m, nil

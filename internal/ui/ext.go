@@ -28,6 +28,7 @@ var extensions = []extension{
 	{"ext-certmanager", "cert-manager", "certificate expiry and issuer health", "cert-manager.io"},
 	{"ext-cnpg", "CloudNativePG", "PostgreSQL clusters, instances and backups", "postgresql.cnpg.io"},
 	{"ext-eso", "External Secrets", "sync status of ExternalSecrets and stores, force sync", "external-secrets.io"},
+	{"ext-linstor", "LINSTOR", "Piraeus/LINSTOR nodes, storage pools, DRBD replicas", ""},
 	{"ext-keda", "KEDA", "ScaledObjects and ScaledJobs, pause and resume", "keda.sh"},
 	{"ext-alerts", "Prometheus alerts", "firing alerts from Alertmanager", ""},
 	{"ext-opencost", "OpenCost", "costs by namespace, workload or pod", ""},
@@ -37,6 +38,7 @@ type extDetectedMsg struct {
 	client       *kube.Client
 	alertmanager *kube.ServiceRef
 	opencost     *kube.ServiceRef
+	linstor      *kube.ServiceRef
 }
 
 // detectServices looks for Alertmanager and OpenCost services.
@@ -68,6 +70,12 @@ func (m *Model) installed(e extension) bool {
 		return m.alertmanager != nil
 	case "ext-opencost":
 		return m.opencost != nil
+	case "ext-linstor":
+		if m.linstor != nil {
+			return true
+		}
+		_, ok := findKind(m.catalog, piraeusGroup, "LinstorCluster")
+		return ok
 	}
 	if m.catalog == nil {
 		return false
@@ -105,6 +113,8 @@ func (m *Model) openExtension(key string) tea.Cmd {
 		return m.openDash(key, "CloudNativePG", loadCNPG, nil, nil)
 	case "ext-eso":
 		return m.openDash(key, "External Secrets", loadESO, nil, nil)
+	case "ext-linstor":
+		return m.openDash(key, "LINSTOR", loadLinstor(m.linstor), nil, nil)
 	case "ext-keda":
 		return m.openDash(key, "KEDA", loadKEDA, nil, nil)
 	case "ext-alerts":
@@ -138,7 +148,7 @@ func (m *Model) loadExtensionsPage() dashLoader {
 	}
 	return func(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		return []dashSection{{title: "Extensions", lines: lines}, {title: "Notes", lines: []dashLine{
-			{text: styleDim.Render("Detected from the API groups (CRDs) and, for Alertmanager and OpenCost, from their services.")},
+			{text: styleDim.Render("Detected from the API groups (CRDs) and, for Alertmanager, OpenCost and LINSTOR, from their services.")},
 			{text: styleDim.Render("Prometheus for charts: auto-detected, or set " + "KSCOPE_PROMETHEUS=namespace/service:port.")},
 		}}}, nil
 	}

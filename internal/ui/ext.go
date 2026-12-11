@@ -26,13 +26,16 @@ var extensions = []extension{
 	{"ext-helm", "Helm", "releases, values, manifests, history, rollback and uninstall", ""},
 	{"ext-flux", "Flux", "Kustomizations, HelmReleases and sources: readiness, reconcile, suspend", "kustomize.toolkit.fluxcd.io"},
 	{"ext-certmanager", "cert-manager", "certificate expiry and issuer health", "cert-manager.io"},
-	{"ext-cnpg", "CloudNativePG", "PostgreSQL clusters, instances and backups", "postgresql.cnpg.io"},
 	{"ext-eso", "External Secrets", "sync status of ExternalSecrets and stores, force sync", "external-secrets.io"},
 	{"ext-databases", "Databases", "Percona, MariaDB, Zalando, MySQL, MongoDB, Dragonfly, CNPG: health and backups", ""},
 	{"ext-gateway", "Gateway API", "gateways, listeners, routes with problems, Envoy Gateway policies", "gateway.networking.k8s.io"},
 	{"ext-cilium", "Cilium", "agents, endpoints, LoadBalancer IP pools and L2 announcements, policies", "cilium.io"},
 	{"ext-promop", "Prometheus Operator", "targets per ServiceMonitor/PodMonitor, down targets, rule errors", "monitoring.coreos.com"},
 	{"ext-arc", "Actions runners", "GitHub Actions runner scale sets, runners and their jobs", "actions.github.com"},
+	{"ext-velero", "Velero", "backups, schedules and missed runs, storage locations, restores, data movers", "velero.io"},
+	{"ext-externaldns", "external-dns", "DNS records requested through DNSEndpoints, duplicates, controllers", "externaldns.k8s.io"},
+	{"ext-kubevirt", "KubeVirt", "virtual machines, data volumes; start, stop and restart", "kubevirt.io"},
+	{"ext-fail8ban", "fail8ban", "ban targets, sources, detections, log inputs, what needs attention", "fail8ban.io"},
 	{"ext-linstor", "LINSTOR", "Piraeus/LINSTOR nodes, storage pools, DRBD replicas, volume snapshots", ""},
 	{"ext-keda", "KEDA", "ScaledObjects and ScaledJobs, pause and resume", "keda.sh"},
 	{"ext-alerts", "Prometheus alerts", "firing alerts from Alertmanager", ""},
@@ -116,8 +119,6 @@ func (m *Model) openExtension(key string) tea.Cmd {
 		return m.openDash(key, "Flux", loadFlux, nil, nil)
 	case "ext-certmanager":
 		return m.openDash(key, "cert-manager", loadCertManager, nil, nil)
-	case "ext-cnpg":
-		return m.openDash(key, "CloudNativePG", loadCNPG, nil, nil)
 	case "ext-eso":
 		return m.openDash(key, "External Secrets", loadESO, nil, nil)
 	case "ext-databases":
@@ -130,6 +131,14 @@ func (m *Model) openExtension(key string) tea.Cmd {
 		return m.openDash(key, "Prometheus Operator", loadPromOperator, nil, nil)
 	case "ext-arc":
 		return m.openDash(key, "Actions runners", loadARC, nil, nil)
+	case "ext-velero":
+		return m.openDash(key, "Velero", loadVelero, nil, nil)
+	case "ext-externaldns":
+		return m.openDash(key, "external-dns", loadExternalDNS, nil, nil)
+	case "ext-kubevirt":
+		return m.openDash(key, "KubeVirt", loadKubeVirt, nil, nil)
+	case "ext-fail8ban":
+		return m.openDash(key, "fail8ban", loadFail8ban, nil, nil)
 	case "ext-linstor":
 		return m.openDash(key, "LINSTOR", loadLinstor(m.linstor), nil, nil)
 	case "ext-keda":
@@ -402,54 +411,6 @@ func loadCertManager(ctx context.Context, env dashEnv) ([]dashSection, error) {
 func dnsNames(u unstructured.Unstructured) []string {
 	s, _, _ := unstructured.NestedStringSlice(u.Object, "spec", "dnsNames")
 	return s
-}
-
-// ---- CloudNativePG ---------------------------------------------------------------
-
-func loadCNPG(ctx context.Context, env dashEnv) ([]dashSection, error) {
-	clR, ok := findKind(env.catalog, "postgresql.cnpg.io", "Cluster")
-	if !ok {
-		return nil, fmt.Errorf("CloudNativePG CRDs not found")
-	}
-	cls, err := env.c.List(ctx, clR, env.ns)
-	if err != nil {
-		return nil, err
-	}
-	sec := dashSection{title: fmt.Sprintf("Clusters · %d", len(cls))}
-	for _, it := range cls {
-		inst, _, _ := unstructured.NestedInt64(it.Object, "status", "instances")
-		readyI, _, _ := unstructured.NestedInt64(it.Object, "status", "readyInstances")
-		phase := str(it.Object, "status", "phase")
-		primary := str(it.Object, "status", "currentPrimary")
-		lastBackup := str(it.Object, "status", "lastSuccessfulBackup")
-		lb := "no backup"
-		if t, err := time.Parse(time.RFC3339, lastBackup); err == nil {
-			lb = "backup " + age(t) + " ago"
-		}
-		healthy := phase == "Cluster in healthy state" && readyI == inst
-		sec.lines = append(sec.lines, dashLine{
-			text: fmt.Sprintf("%s %-40s %s  primary %-24s %s", okBad(healthy, fmt.Sprintf("%d/%d", readyI, inst)), trunc(nsName(it), 40),
-				styleDim.Render(fmt.Sprintf("%-28s", trunc(phase, 28))), trunc(primary, 24), styleDim.Render(lb)),
-			act: openObject(clR, it.GetNamespace(), it.GetName()),
-		})
-	}
-	secs := []dashSection{sec}
-	if bR, ok := findKind(env.catalog, "postgresql.cnpg.io", "Backup"); ok {
-		if bs, err := env.c.List(ctx, bR, env.ns); err == nil {
-			failed := dashSection{title: "Failed backups (last 7 days)"}
-			for _, b := range bs {
-				if str(b.Object, "status", "phase") == "failed" && time.Since(b.GetCreationTimestamp().Time) < 7*24*time.Hour {
-					failed.lines = append(failed.lines, dashLine{
-						text: fmt.Sprintf("%-50s %s %s", trunc(nsName(b), 50), styleDim.Render(age(b.GetCreationTimestamp().Time)),
-							styleErr.Render(trunc(str(b.Object, "status", "error"), 70))),
-						act: openObject(bR, b.GetNamespace(), b.GetName()),
-					})
-				}
-			}
-			secs = append(secs, failed)
-		}
-	}
-	return secs, nil
 }
 
 // ---- External Secrets ------------------------------------------------------------

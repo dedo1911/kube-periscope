@@ -98,6 +98,16 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if isESO(r) {
 		as = append(as, action{keys: []string{"R"}, label: "Force sync", write: true, hint: true, run: (*Model).esoSync})
 	}
+	if isVeleroSchedule(r) {
+		as = append(as, action{keys: []string{"B"}, label: "Backup now", write: true, hint: true, run: (*Model).veleroBackupNow})
+	}
+	if isKubeVirtVM(r) {
+		for _, v := range []struct{ key, verb string }{{"S", "start"}, {"O", "stop"}, {"R", "restart"}} {
+			verb := v.verb
+			as = append(as, action{keys: []string{v.key}, label: strings.ToUpper(verb[:1]) + verb[1:] + " VM", write: true, hint: verb == "start",
+				run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd { return m.vmAction(r, row, verb) }})
+		}
+	}
 	if isKEDA(r) {
 		as = append(as,
 			action{keys: []string{"S"}, label: "Pause autoscaling", write: true, run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {

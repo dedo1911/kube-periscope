@@ -62,8 +62,6 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   - **Flux**: readiness of every Flux object, what is not ready or
     suspended; reconcile, suspend and resume on any Flux object.
   - **cert-manager**: certificates by expiry, issuer health.
-  - **CloudNativePG**: clusters, instances, primary, last backup, failed
-    backups.
   - **External Secrets**: what is not synced, store health, force sync.
   - **LINSTOR** (Piraeus): nodes, storage pool usage, DRBD replicas by
     claim with what is degraded, volume snapshots, Piraeus operator
@@ -81,6 +79,16 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
     policies.
   - **Prometheus Operator**: targets up/down per ServiceMonitor, PodMonitor
     and ScrapeConfig, monitors without targets, rules failing to evaluate.
+  - **Velero**: storage locations, schedules and whether one missed its
+    run, recent backups with errors and expiry, restores, data movers,
+    repositories; B on a schedule starts a backup now.
+  - **external-dns**: the records requested through DNSEndpoints by zone,
+    names requested twice, the external-dns controllers.
+  - **KubeVirt**: the KubeVirt and CDI operators, virtual machines (node,
+    IP, size, guest OS) and data volumes; start, stop and restart a VM.
+  - **fail8ban**: ban targets (mode, prefixes, protection, last apply, where
+    the bans come from), feeds, GeoIP rules and honeypots, jails and
+    scenarios, log inputs, notifiers, and what needs attention.
   - **Actions runners** (Actions Runner Controller): scale sets with their
     limits, runners and the job each one is running, failed runners.
   - **KEDA**: ScaledObjects and ScaledJobs, active/paused, pause and resume.

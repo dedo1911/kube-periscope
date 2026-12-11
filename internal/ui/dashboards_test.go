@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func obj(t *testing.T, s string) map[string]any {
@@ -60,5 +61,50 @@ func TestDatabaseStates(t *testing.T) {
 	s = eval("MariaDB")(obj(t, `{"spec":{"image":"mariadb:11.4"},"status":{"conditions":[{"type":"Ready","status":"False","reason":"Pending","message":"waiting"}]}}`))
 	if s.healthy || s.version != "11.4" || !strings.Contains(s.note, "waiting") {
 		t.Errorf("mariadb %+v", s)
+	}
+	if s := eval("Dragonfly")(obj(t, `{"spec":{"replicas":1},"status":{"phase":"Ready"}}`)); !s.healthy {
+		t.Errorf("dragonfly Ready %+v", s)
+	}
+}
+
+func TestCronPrev(t *testing.T) {
+	now := time.Date(2026, 12, 13, 15, 0, 0, 0, time.UTC) // Sunday
+	c, err := parseCron("40 3 * * 1-6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.prev(now, time.Time{}); !got.Equal(time.Date(2026, 12, 12, 3, 40, 0, 0, time.UTC)) {
+		t.Errorf("weekday cron prev %v", got)
+	}
+	c, _ = parseCron("@weekly")
+	if got := c.prev(now, time.Time{}); !got.Equal(time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("@weekly prev %v", got)
+	}
+	c, _ = parseCron("*/15 * * * *")
+	if got := c.prev(now.Add(7*time.Minute), time.Time{}); !got.Equal(now) {
+		t.Errorf("step prev %v", got)
+	}
+	if _, err := parseCron("61 * * * *"); err == nil {
+		t.Error("out of range minute accepted")
+	}
+	// daily at 03:40 Mon-Sat; last backup Saturday → on time Sunday, late Monday afternoon.
+	last := time.Date(2026, 12, 12, 3, 40, 30, 0, time.UTC)
+	if late, _ := scheduleOverdue("40 3 * * 1-6", last, now, 30*time.Minute); late {
+		t.Error("not late on Sunday")
+	}
+	if late, _ := scheduleOverdue("40 3 * * 1-6", last, now.Add(24*time.Hour), 30*time.Minute); !late {
+		t.Error("late on Monday")
+	}
+	if late, _ := scheduleOverdue("@every 6h", now.Add(-5*time.Hour), now, 30*time.Minute); late {
+		t.Error("@every not due yet")
+	}
+}
+
+func TestSmallHelpers(t *testing.T) {
+	if humanCount("398455072") != "398.5M" || humanCount("796") != "796" {
+		t.Errorf("humanCount %s %s", humanCount("398455072"), humanCount("796"))
+	}
+	if reverseLabels("a.b.example.com") != "com.example.b.a" || zoneOf("a.b.example.com") != "example.com" {
+		t.Error("labels")
 	}
 }

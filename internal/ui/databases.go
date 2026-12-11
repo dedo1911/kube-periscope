@@ -61,13 +61,13 @@ var dbKinds = []dbKind{
 	}},
 	{"acid.zalan.do", "postgresql", "PostgreSQL (Zalando)", func(o map[string]any) dbState {
 		st := str(o, "status", "PostgresClusterStatus")
-		return dbState{healthy: st == "Running", state: st, replicas: fmt.Sprint(i64(o, "spec", "numberOfInstances")),
+		return dbState{healthy: strings.EqualFold(st, "running"), state: st, replicas: fmt.Sprint(i64(o, "spec", "numberOfInstances")),
 			version: str(o, "spec", "postgresql", "version")}
 	}},
 	{"psmdb.percona.com", "PerconaServerMongoDB", "MongoDB (Percona)", func(o map[string]any) dbState {
 		s := dbState{state: str(o, "status", "state"), replicas: readyOf(o, []string{"status", "ready"}, []string{"status", "size"}),
 			version: str(o, "status", "mongoVersion")}
-		s.healthy = s.state == "ready"
+		s.healthy = strings.EqualFold(s.state, "ready")
 		var rs []string
 		for name, v := range mapAt(o, "status", "replsets") {
 			if m, ok := v.(map[string]any); ok {
@@ -84,7 +84,7 @@ var dbKinds = []dbKind{
 	{"pxc.percona.com", "PerconaXtraDBCluster", "MySQL (Percona XtraDB)", func(o map[string]any) dbState {
 		s := dbState{state: str(o, "status", "state"), replicas: readyOf(o, []string{"status", "pxc", "ready"}, []string{"status", "pxc", "size"}),
 			version: str(o, "status", "pxc", "version")}
-		s.healthy = s.state == "ready"
+		s.healthy = strings.EqualFold(s.state, "ready")
 		if !s.healthy {
 			s.note = strings.Join(strs(o, "status", "messages"), " · ")
 		}
@@ -93,12 +93,12 @@ var dbKinds = []dbKind{
 	{"ps.percona.com", "PerconaServerMySQL", "MySQL (Percona)", func(o map[string]any) dbState {
 		s := dbState{state: str(o, "status", "state"), replicas: readyOf(o, []string{"status", "mysql", "ready"}, []string{"status", "mysql", "size"}),
 			version: str(o, "status", "mysql", "version")}
-		s.healthy = s.state == "ready"
+		s.healthy = strings.EqualFold(s.state, "ready")
 		return s
 	}},
 	{"mysql.oracle.com", "InnoDBCluster", "MySQL (Oracle InnoDB)", func(o map[string]any) dbState {
 		st := str(o, "status", "cluster", "status")
-		return dbState{healthy: st == "ONLINE", state: st,
+		return dbState{healthy: strings.EqualFold(st, "online"), state: st,
 			replicas: fmt.Sprintf("%d/%d", i64(o, "status", "cluster", "onlineInstances"), i64(o, "spec", "instances")),
 			version:  str(o, "spec", "version")}
 	}},
@@ -116,13 +116,13 @@ var dbKinds = []dbKind{
 	}},
 	{"mongodbcommunity.mongodb.com", "MongoDBCommunity", "MongoDB (Community)", func(o map[string]any) dbState {
 		ph := str(o, "status", "phase")
-		return dbState{healthy: ph == "Running", state: ph,
+		return dbState{healthy: strings.EqualFold(ph, "running"), state: ph,
 			replicas: fmt.Sprintf("%d/%d", i64(o, "status", "currentMongoDBMembers"), i64(o, "spec", "members")),
 			version:  str(o, "status", "version"), note: str(o, "status", "message")}
 	}},
 	{"dragonflydb.io", "Dragonfly", "Dragonfly", func(o map[string]any) dbState {
 		ph := str(o, "status", "phase")
-		return dbState{healthy: ph == "ready", state: ph, replicas: fmt.Sprint(i64(o, "spec", "replicas")), version: imageTag(str(o, "spec", "image"))}
+		return dbState{healthy: strings.EqualFold(ph, "ready"), state: ph, replicas: fmt.Sprint(i64(o, "spec", "replicas")), version: imageTag(str(o, "spec", "image"))}
 	}},
 }
 
@@ -187,9 +187,6 @@ func loadDatabases(ctx context.Context, env dashEnv) ([]dashSection, error) {
 				bad++
 			}
 			act := openObject(r, it.GetNamespace(), it.GetName())
-			if k.group == "postgresql.cnpg.io" {
-				act = func(m *Model) tea.Cmd { return m.openExtension("ext-cnpg") }
-			}
 			note := styleDim.Render(trunc(strings.TrimSpace(s.note), 60))
 			if !s.healthy {
 				note = styleErr.Render(trunc(strings.TrimSpace(s.note), 60))

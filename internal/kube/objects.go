@@ -366,3 +366,22 @@ func Condition(obj map[string]any, typ string) (status, reason, message string, 
 	}
 	return "", "", "", false
 }
+
+// Create creates obj (an unstructured object of resource r) in ns.
+func (c *Client) Create(ctx context.Context, r Resource, ns string, obj map[string]any) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	_, err := c.ri(r, ns).Create(ctx, &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{})
+	return err
+}
+
+// PutSubresource performs a PUT with an empty JSON body on an API path,
+// e.g. KubeVirt's /apis/subresources.kubevirt.io/v1/.../start.
+func (c *Client) PutSubresource(ctx context.Context, path string) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	return c.Core.Discovery().RESTClient().Put().AbsPath(path).
+		SetHeader("Content-Type", "application/json").Body([]byte("{}")).Do(ctx).Error()
+}

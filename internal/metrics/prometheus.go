@@ -255,3 +255,8 @@ func (p *Prometheus) InstantBy(ctx context.Context, q string, key func(map[strin
 	}
 	return out, nil
 }
+
+// Get performs a raw GET on the Prometheus HTTP API (e.g. /api/v1/targets).
+func (p *Prometheus) Get(ctx context.Context, path string, params map[string]string) ([]byte, error) {
+	return p.c.ServiceGet(ctx, p.svc, path, params)
+}

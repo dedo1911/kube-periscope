@@ -66,8 +66,23 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
     backups.
   - **External Secrets**: what is not synced, store health, force sync.
   - **LINSTOR** (Piraeus): nodes, storage pool usage, DRBD replicas by
-    claim with what is degraded, Piraeus operator objects. Reads the
-    LINSTOR controller API (port 3370) through the API server.
+    claim with what is degraded, volume snapshots, Piraeus operator
+    objects. Reads the LINSTOR controller API (port 3370) through the API
+    server.
+  - **Databases**: CloudNativePG, Percona (MongoDB, XtraDB, MySQL), MariaDB,
+    Zalando Postgres, Oracle MySQL, MongoDB Community and Dragonfly in one
+    list: state, ready members, version, latest backup and failures, operator
+    objects (users, grants) that are not ready.
+  - **Gateway API**: gateways and listeners, routes as hostname → backend,
+    routes that are not accepted or have no backends, Envoy Gateway policies
+    and what they target.
+  - **Cilium**: agents per node, endpoints, LoadBalancer IP pool usage, the
+    address and announcing node of every LoadBalancer service, network
+    policies.
+  - **Prometheus Operator**: targets up/down per ServiceMonitor, PodMonitor
+    and ScrapeConfig, monitors without targets, rules failing to evaluate.
+  - **Actions runners** (Actions Runner Controller): scale sets with their
+    limits, runners and the job each one is running, failed runners.
   - **KEDA**: ScaledObjects and ScaledJobs, active/paused, pause and resume.
   - **Prometheus alerts**: firing alerts from Alertmanager by severity.
   - **OpenCost**: cost by namespace, controller, pod or node over 1, 7 or

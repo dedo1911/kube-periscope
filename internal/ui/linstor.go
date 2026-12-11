@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/dedo1911/kube-periscope/internal/kube"
 )
@@ -184,6 +185,7 @@ func loadLinstor(svc *kube.ServiceRef) dashLoader {
 			}
 			secs = append(secs, s...)
 		}
+		secs = append(secs, snapshotSections(ctx, env)...)
 		secs = append(secs, piraeusSections(ctx, env)...)
 		if len(secs) == 0 {
 			return nil, fmt.Errorf("no LINSTOR controller service or Piraeus CRDs found")
@@ -381,4 +383,43 @@ func piraeusSections(ctx context.Context, env dashEnv) []dashSection {
 		secs = append(secs, sec)
 	}
 	return secs
+}
+
+// snapshotSections lists CSI volume snapshots: ready or failed, source
+// claim, class, size and age.
+func snapshotSections(ctx context.Context, env dashEnv) []dashSection {
+	r, ok := findKind(env.catalog, "snapshot.storage.k8s.io", "VolumeSnapshot")
+	if !ok {
+		return nil
+	}
+	items, err := env.c.List(ctx, r, env.ns)
+	if err != nil || len(items) == 0 {
+		return nil
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].GetCreationTimestamp().Time.After(items[j].GetCreationTimestamp().Time)
+	})
+	sec := dashSection{title: fmt.Sprintf("Volume snapshots · %d · source claim, class, size, age", len(items))}
+	for _, it := range items {
+		ready, found, _ := unstructured.NestedBool(it.Object, "status", "readyToUse")
+		mark := styleWarn.Render("…")
+		switch {
+		case ready:
+			mark = styleOK.Render("✓")
+		case found:
+			mark = styleErr.Render("✗")
+		}
+		errMsg := str(it.Object, "status", "error", "message")
+		if errMsg != "" {
+			mark = styleErr.Render("✗")
+		}
+		sec.lines = append(sec.lines, dashLine{
+			text: fmt.Sprintf("%s %-42s %-26s %-24s %6s %5s  %s", mark, trunc(nsName(it), 42),
+				trunc(str(it.Object, "spec", "source", "persistentVolumeClaimName"), 26),
+				trunc(str(it.Object, "spec", "volumeSnapshotClassName"), 24), str(it.Object, "status", "restoreSize"),
+				age(it.GetCreationTimestamp().Time), styleErr.Render(trunc(errMsg, 80))),
+			act: openObject(r, it.GetNamespace(), it.GetName()),
+		})
+	}
+	return []dashSection{sec}
 }

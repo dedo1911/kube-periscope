@@ -28,7 +28,12 @@ var extensions = []extension{
 	{"ext-certmanager", "cert-manager", "certificate expiry and issuer health", "cert-manager.io"},
 	{"ext-cnpg", "CloudNativePG", "PostgreSQL clusters, instances and backups", "postgresql.cnpg.io"},
 	{"ext-eso", "External Secrets", "sync status of ExternalSecrets and stores, force sync", "external-secrets.io"},
-	{"ext-linstor", "LINSTOR", "Piraeus/LINSTOR nodes, storage pools, DRBD replicas", ""},
+	{"ext-databases", "Databases", "Percona, MariaDB, Zalando, MySQL, MongoDB, Dragonfly, CNPG: health and backups", ""},
+	{"ext-gateway", "Gateway API", "gateways, listeners, routes with problems, Envoy Gateway policies", "gateway.networking.k8s.io"},
+	{"ext-cilium", "Cilium", "agents, endpoints, LoadBalancer IP pools and L2 announcements, policies", "cilium.io"},
+	{"ext-promop", "Prometheus Operator", "targets per ServiceMonitor/PodMonitor, down targets, rule errors", "monitoring.coreos.com"},
+	{"ext-arc", "Actions runners", "GitHub Actions runner scale sets, runners and their jobs", "actions.github.com"},
+	{"ext-linstor", "LINSTOR", "Piraeus/LINSTOR nodes, storage pools, DRBD replicas, volume snapshots", ""},
 	{"ext-keda", "KEDA", "ScaledObjects and ScaledJobs, pause and resume", "keda.sh"},
 	{"ext-alerts", "Prometheus alerts", "firing alerts from Alertmanager", ""},
 	{"ext-opencost", "OpenCost", "costs by namespace, workload or pod", ""},
@@ -70,6 +75,8 @@ func (m *Model) installed(e extension) bool {
 		return m.alertmanager != nil
 	case "ext-opencost":
 		return m.opencost != nil
+	case "ext-databases":
+		return installedDatabases(m.catalog)
 	case "ext-linstor":
 		if m.linstor != nil {
 			return true
@@ -113,6 +120,16 @@ func (m *Model) openExtension(key string) tea.Cmd {
 		return m.openDash(key, "CloudNativePG", loadCNPG, nil, nil)
 	case "ext-eso":
 		return m.openDash(key, "External Secrets", loadESO, nil, nil)
+	case "ext-databases":
+		return m.openDash(key, "Databases", loadDatabases, nil, nil)
+	case "ext-gateway":
+		return m.openDash(key, "Gateway API", loadGateway, nil, nil)
+	case "ext-cilium":
+		return m.openDash(key, "Cilium", loadCilium, nil, nil)
+	case "ext-promop":
+		return m.openDash(key, "Prometheus Operator", loadPromOperator, nil, nil)
+	case "ext-arc":
+		return m.openDash(key, "Actions runners", loadARC, nil, nil)
 	case "ext-linstor":
 		return m.openDash(key, "LINSTOR", loadLinstor(m.linstor), nil, nil)
 	case "ext-keda":
@@ -144,7 +161,7 @@ func (m *Model) loadExtensionsPage() dashLoader {
 			state = styleOK.Render("installed    ")
 			act = func(m *Model) tea.Cmd { return m.openExtension(e.key) }
 		}
-		lines = append(lines, dashLine{text: fmt.Sprintf("%-18s %s  %s", e.name, state, styleDim.Render(e.desc)), act: act})
+		lines = append(lines, dashLine{text: fmt.Sprintf("%-20s %s  %s", e.name, state, styleDim.Render(e.desc)), act: act})
 	}
 	return func(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		return []dashSection{{title: "Extensions", lines: lines}, {title: "Notes", lines: []dashLine{

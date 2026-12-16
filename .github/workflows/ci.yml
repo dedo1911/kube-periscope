@@ -32,6 +32,39 @@ jobs:
       - name: Build
         run: go build -o kscope-ci ./cmd/kscope
 
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -d .; exit 1; }
+
+      - name: go.mod is tidy
+        run: go mod tidy -diff
+
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+
+  vulnerabilities:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
   goreleaser-check:
     name: Release config check
     runs-on: ubuntu-latest

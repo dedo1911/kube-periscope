@@ -6,6 +6,7 @@ project_name: kscope
 before:
   hooks:
     - go mod tidy
+    - go run ./hack/notices THIRD_PARTY_NOTICES
 
 builds:
   - id: kscope
@@ -30,6 +31,9 @@ archives:
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     files:
       - README.md
+      - LICENSE
+      - NOTICE
+      - THIRD_PARTY_NOTICES
 
 homebrew_casks:
   - name: kscope

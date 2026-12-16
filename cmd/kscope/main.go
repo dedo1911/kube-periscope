@@ -37,6 +37,7 @@ func main() {
 
 	if *showVersion {
 		fmt.Println("kscope", version)
+		fmt.Println(ui.LegalNotice)
 		return
 	}
 	opts.Mouse = !*noMouse

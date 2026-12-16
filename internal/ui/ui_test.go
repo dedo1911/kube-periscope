@@ -365,7 +365,7 @@ func TestListHorizontalScroll(t *testing.T) {
 	}
 	m.Update(listUpdateMsg{tab: l.id(), u: kube.Update{Table: tb}})
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	l.toggleWide()
+	l.toggleWide(m)
 	m.View()
 	if l.maxX == 0 {
 		t.Fatal("columns wider than the screen must be scrollable")

@@ -157,14 +157,13 @@ func (e *Editor) Line(r int) []rune {
 	}
 	return e.lines[r]
 }
-func (e *Editor) Cursor() Pos        { return e.cur }
-func (e *Editor) Mode() Mode         { return e.mode }
-func (e *Editor) Version() int       { return e.version }
-func (e *Editor) Pending() string    { return e.pending }
-func (e *Editor) Input() string      { return string(e.input) }
-func (e *Editor) SearchBack() bool   { return e.searchBack }
-func (e *Editor) LastSearch() string { return e.lastSearch }
-func (e *Editor) CompFrom() int      { return e.compFrom }
+func (e *Editor) Cursor() Pos      { return e.cur }
+func (e *Editor) Mode() Mode       { return e.mode }
+func (e *Editor) Version() int     { return e.version }
+func (e *Editor) Pending() string  { return e.pending }
+func (e *Editor) Input() string    { return string(e.input) }
+func (e *Editor) SearchBack() bool { return e.searchBack }
+func (e *Editor) CompFrom() int    { return e.compFrom }
 
 // SetCursor moves the cursor (e.g. a mouse click).
 func (e *Editor) SetCursor(p Pos) {

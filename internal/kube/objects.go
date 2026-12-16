@@ -65,27 +65,6 @@ func (c *Client) Describe(ctx context.Context, r Resource, ns, name string) (str
 	return d.Describe(ns, name, settings)
 }
 
-// ApplyYAML replaces the object with the edited YAML (an update, like
-// kubectl edit: it fails with a conflict if the object changed meanwhile).
-func (c *Client) ApplyYAML(ctx context.Context, r Resource, ns, text string) error {
-	if err := c.checkWrite(); err != nil {
-		return err
-	}
-	var obj map[string]any
-	if err := yaml.Unmarshal([]byte(text), &obj); err != nil {
-		return fmt.Errorf("invalid YAML: %w", err)
-	}
-	u := &unstructured.Unstructured{Object: obj}
-	if u.GetName() == "" {
-		return fmt.Errorf("metadata.name is missing")
-	}
-	if r.Namespaced && u.GetNamespace() == "" {
-		u.SetNamespace(ns)
-	}
-	_, err := c.ri(r, u.GetNamespace()).Update(ctx, u, metav1.UpdateOptions{FieldManager: "kscope"})
-	return err
-}
-
 // Delete deletes the object (foreground propagation for workloads, so their
 // pods go with them, as kubectl does by default).
 func (c *Client) Delete(ctx context.Context, r Resource, ns, name string) error {
@@ -153,15 +132,6 @@ func (c *Client) SetUnschedulable(ctx context.Context, node string, on bool) err
 	patch := fmt.Sprintf(`{"spec":{"unschedulable":%t}}`, on)
 	_, err := c.Core.CoreV1().Nodes().Patch(ctx, node, types.MergePatchType, []byte(patch), metav1.PatchOptions{FieldManager: "kscope"})
 	return err
-}
-
-// NodeUnschedulable reports whether a node is cordoned.
-func (c *Client) NodeUnschedulable(ctx context.Context, node string) (bool, error) {
-	n, err := c.Core.CoreV1().Nodes().Get(ctx, node, metav1.GetOptions{})
-	if err != nil {
-		return false, err
-	}
-	return n.Spec.Unschedulable, nil
 }
 
 // Namespaces lists namespace names.
@@ -243,6 +213,7 @@ type PodInfo struct {
 	Name       string
 	Node       string
 	Running    bool
+	Finished   bool // succeeded or failed: its containers do not start again
 	Containers []Container
 }
 
@@ -291,7 +262,34 @@ func (c *Client) PodInfos(ctx context.Context, r Resource, ns, name string) ([]P
 }
 
 func podInfo(p *corev1.Pod) PodInfo {
-	return PodInfo{Name: p.Name, Node: p.Spec.NodeName, Running: p.Status.Phase == corev1.PodRunning, Containers: podContainers(p)}
+	return PodInfo{Name: p.Name, Node: p.Spec.NodeName, Running: p.Status.Phase == corev1.PodRunning && p.DeletionTimestamp == nil,
+		Finished: p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed, Containers: podContainers(p)}
+}
+
+// PodOwner is the workload a pod belongs to, up to the deployment: what
+// replaces the pod when it goes. ok is false for a pod on its own.
+func (c *Client) PodOwner(ctx context.Context, ns, pod string) (r Resource, name string, ok bool) {
+	p, err := c.Core.CoreV1().Pods(ns).Get(ctx, pod, metav1.GetOptions{})
+	if err != nil {
+		return r, "", false
+	}
+	o := metav1.GetControllerOf(p)
+	if o == nil {
+		return r, "", false
+	}
+	if o.Kind == "ReplicaSet" {
+		if rs, err := c.Core.AppsV1().ReplicaSets(ns).Get(ctx, o.Name, metav1.GetOptions{}); err == nil {
+			if d := metav1.GetControllerOf(rs); d != nil && d.Kind == "Deployment" {
+				o = d
+			}
+		}
+	}
+	for kind, res := range map[string]string{"Deployment": "deployments", "ReplicaSet": "replicasets", "StatefulSet": "statefulsets", "DaemonSet": "daemonsets"} {
+		if o.Kind == kind && o.APIVersion == "apps/v1" {
+			return Resource{Group: "apps", Version: "v1", Name: res, Kind: kind, Namespaced: true}, o.Name, true
+		}
+	}
+	return r, "", false
 }
 
 // PodSelector returns the label selector of a workload or service, as a

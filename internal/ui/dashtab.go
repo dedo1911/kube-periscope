@@ -13,7 +13,11 @@ import (
 	"github.com/dedo1911/kube-periscope/internal/metrics"
 )
 
-const dashInterval = 30 * time.Second
+// Intervals between refreshes, until the user chooses others.
+const (
+	dashInterval     = 30 * time.Second
+	overviewInterval = 10 * time.Second
+)
 
 // dashLine is a line of a dashboard; act, when set, runs on enter/click.
 type dashLine struct {
@@ -37,18 +41,16 @@ type dashEnv struct {
 
 type dashLoader func(ctx context.Context, env dashEnv) ([]dashSection, error)
 
-type (
-	dashMsg struct {
-		tab      int
-		sections []dashSection
-		err      error
-	}
-	dashTickMsg struct{ tab int }
-)
+type dashMsg struct {
+	tab      int
+	sections []dashSection
+	err      error
+}
 
 // dashTab shows a dashboard: sections of lines, some clickable, refreshed
 // periodically.
 type dashTab struct {
+	refresher
 	tabID    int
 	dashKey  string
 	name     string
@@ -57,7 +59,6 @@ type dashTab struct {
 	optBtns  func(t *dashTab) []button // extra toolbar buttons
 	sections []dashSection
 	err      error
-	loading  bool
 	updated  time.Time
 
 	flat     []dashLine
@@ -73,13 +74,17 @@ func (m *Model) openDash(key, name string, load dashLoader, optBtns func(t *dash
 		if d, ok := t.(*dashTab); ok && d.dashKey == key {
 			m.active = i
 			m.focus = focusMain
-			return d.fetch(m)
+			return refetch(m, d)
 		}
 	}
 	if opts == nil {
 		opts = map[string]string{}
 	}
-	d := &dashTab{tabID: m.newID(), dashKey: key, name: name, load: load, optBtns: optBtns, opts: opts, cursor: -1}
+	d := &dashTab{tabID: m.newID(), dashKey: key, name: name, load: load, optBtns: optBtns, opts: opts, cursor: -1,
+		refresher: refresher{kind: key, def: dashInterval}}
+	if key == "overview" {
+		d.def = overviewInterval
+	}
 	m.addTab(d)
 	if !m.promChecked {
 		return tea.Batch(m.discoverProm(), d.fetch(m))
@@ -88,10 +93,9 @@ func (m *Model) openDash(key, name string, load dashLoader, optBtns func(t *dash
 }
 
 func (d *dashTab) fetch(m *Model) tea.Cmd {
-	if m.client == nil || d.loading {
+	if m.client == nil || !d.begin() {
 		return nil
 	}
-	d.loading = true
 	opts := map[string]string{}
 	for k, v := range d.opts {
 		opts[k] = v
@@ -106,16 +110,18 @@ func (d *dashTab) fetch(m *Model) tea.Cmd {
 	}
 }
 
-func (d *dashTab) apply(msg dashMsg) tea.Cmd {
-	d.loading = false
+func (d *dashTab) apply(m *Model, msg dashMsg) tea.Cmd {
+	stale, cmd := end(m, d)
+	if stale {
+		return cmd
+	}
 	d.err = msg.err
 	if msg.sections != nil || msg.err == nil {
 		d.sections = msg.sections
 		d.updated = time.Now()
 	}
 	d.flatten()
-	id := d.tabID
-	return tea.Tick(dashInterval, func(time.Time) tea.Msg { return dashTickMsg{tab: id} })
+	return cmd
 }
 
 func (d *dashTab) flatten() {
@@ -188,6 +194,8 @@ func (d *dashTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		}
 	case "r", "ctrl+r":
 		return true, d.fetch(m)
+	case "i":
+		return true, pickRefresh(m, d)
 	default:
 		return false, nil
 	}
@@ -195,7 +203,7 @@ func (d *dashTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 }
 
 func (d *dashTab) hints(m *Model) []string {
-	return []string{keyHint("↑↓", "select"), keyHint("⏎", "open"), keyHint("r", "refresh")}
+	return []string{keyHint("↑↓", "select"), keyHint("⏎", "open"), keyHint("r", "refresh"), keyHint("i", "auto-refresh")}
 }
 
 func (d *dashTab) lines(m *Model, w, h int, focused bool) []string {
@@ -203,15 +211,15 @@ func (d *dashTab) lines(m *Model, w, h int, focused bool) []string {
 	if d.optBtns != nil {
 		d.buttons = append(d.buttons, d.optBtns(d)...)
 	}
-	d.buttons = append(d.buttons, button{label: "↻ refresh", act: func(m *Model) tea.Cmd { return d.fetch(m) }})
+	d.buttons = append(d.buttons, refreshButtons(m, d)...)
 	bar, spans := renderButtons(d.buttons, 0)
 	d.btnSpans = spans
 	switch {
-	case d.loading && d.sections == nil:
+	case d.busy && d.sections == nil:
 		bar += "  " + styleDim.Render("loading…")
 	case d.err != nil:
-		bar += "  " + styleErr.Render("⚠ "+firstLine(d.err.Error()))
-	case d.loading:
+		bar += "  " + styleErr.Render("⚠ "+kube.FirstLine(d.err.Error()))
+	case d.busy:
 		bar += "  " + styleDim.Render("refreshing…")
 	}
 	out := []string{fit(bar, w), ""}
@@ -272,8 +280,6 @@ func openListOf(r kube.Resource) func(m *Model) tea.Cmd {
 		return nil
 	}
 }
-
-func count(n int, one, many string) string { return plural(n, one, many) }
 
 // kv aligns a label and a value.
 func kv(label, value string) string { return fmt.Sprintf("%-22s %s", label, value) }

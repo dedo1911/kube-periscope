@@ -24,6 +24,7 @@ type viewer struct {
 
 	// wrapped lines cache
 	wrapped []string
+	starts  []int // index in wrapped of the first row of each source line
 	cacheW  int
 	cacheN  int
 	cacheG  int
@@ -39,6 +40,14 @@ func newViewer() viewer {
 	return viewer{search: ti}
 }
 
+// invalidateFrom forgets the wrapped rows of the source lines from i on: a
+// line was inserted there.
+func (v *viewer) invalidateFrom(i int) {
+	if i < v.cacheN {
+		v.wrapped, v.starts, v.cacheN = v.wrapped[:v.starts[i]], v.starts[:i], i
+	}
+}
+
 // display returns the lines as shown at width w. gen must change whenever
 // src is replaced or trimmed (not merely appended to).
 func (v *viewer) display(src []string, w, gen int) []string {
@@ -46,7 +55,7 @@ func (v *viewer) display(src []string, w, gen int) []string {
 		return src
 	}
 	if v.cacheW != w || v.cacheG != gen || v.cacheN > len(src) || v.cacheI != v.indent {
-		v.wrapped, v.cacheN = v.wrapped[:0], 0
+		v.wrapped, v.starts, v.cacheN = v.wrapped[:0], v.starts[:0], 0
 		v.cacheW, v.cacheG, v.cacheI = w, gen, v.indent
 	}
 	ind := v.indent
@@ -54,6 +63,7 @@ func (v *viewer) display(src []string, w, gen int) []string {
 		ind = 0
 	}
 	for _, l := range src[v.cacheN:] {
+		v.starts = append(v.starts, len(v.wrapped))
 		if ansi.StringWidth(l) <= w {
 			v.wrapped = append(v.wrapped, l)
 			continue

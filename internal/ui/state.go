@@ -27,16 +27,28 @@ type savedTab struct {
 }
 
 type contextState struct {
-	Namespace     string     `json:"namespace,omitempty"`
-	AllNamespaces bool       `json:"allNamespaces,omitempty"`
-	Tabs          []savedTab `json:"tabs,omitempty"`
-	Active        int        `json:"active,omitempty"`
+	Namespace     string         `json:"namespace,omitempty"`
+	AllNamespaces bool           `json:"allNamespaces,omitempty"`
+	Tabs          []savedTab     `json:"tabs,omitempty"`
+	Active        int            `json:"active,omitempty"`
+	Forwards      []savedForward `json:"forwards,omitempty"`
 }
 
 type savedState struct {
 	Context  string                   `json:"context,omitempty"`
 	Contexts map[string]*contextState `json:"contexts,omitempty"`
 	Sorts    map[string]savedSort     `json:"sorts,omitempty"`
+	Wide     map[string]bool          `json:"wide,omitempty"`    // by kind of list
+	Refresh  map[string]int           `json:"refresh,omitempty"` // seconds between refreshes by kind of view, 0: off
+	Logs     logPrefs                 `json:"logs,omitzero"`
+	TextWrap bool                     `json:"textWrap,omitempty"` // describe and other text views
+}
+
+// logPrefs is how the logs were last shown.
+type logPrefs struct {
+	NoWrap     bool `json:"noWrap,omitempty"`
+	Timestamps bool `json:"timestamps,omitempty"`
+	JSON       bool `json:"json,omitempty"`
 }
 
 // StatePath is where the session state is kept: $KSCOPE_STATE, else
@@ -84,6 +96,12 @@ func loadState(path string) *savedState {
 	if s.Sorts == nil {
 		s.Sorts = map[string]savedSort{}
 	}
+	if s.Wide == nil {
+		s.Wide = map[string]bool{}
+	}
+	if s.Refresh == nil {
+		s.Refresh = map[string]int{}
+	}
 	return s
 }
 
@@ -113,6 +131,8 @@ func sortKey(t tab) string {
 		return "contexts"
 	case *pluginsTab:
 		return "plugins"
+	case *fileTab:
+		return "files"
 	case *listTab:
 		return "list:" + t.res.ID()
 	}
@@ -124,9 +144,11 @@ func (m *Model) applySavedSort(key string, l *listTab) {
 	if m.state == nil {
 		return
 	}
+	l.prefKey = key
 	if s, ok := m.state.Sorts[key]; ok && s.Col != "" {
 		l.sortCol, l.desc = s.Col, s.Desc
 	}
+	l.wide = m.state.Wide[key]
 }
 
 func listOf(t tab) *listTab {
@@ -141,6 +163,8 @@ func listOf(t tab) *listTab {
 		return t.listTab
 	case *pluginsTab:
 		return t.listTab
+	case *fileTab:
+		return t.listTab
 	}
 	return nil
 }
@@ -150,11 +174,14 @@ func (m *Model) snapshot() {
 	if m.state == nil || m.client == nil || m.catalog == nil || m.connecting {
 		return
 	}
-	cs := &contextState{Namespace: m.ns, AllNamespaces: m.ns == ""}
+	cs := &contextState{Namespace: m.ns, AllNamespaces: m.ns == "", Forwards: m.savedForwards()}
 	if cs.AllNamespaces {
 		cs.Namespace = ""
 	}
 	for i, t := range m.tabs {
+		if l := listOf(t); l != nil && l.sortCol != "" {
+			m.state.Sorts[sortKey(t)] = savedSort{Col: l.sortCol, Desc: l.desc}
+		}
 		var st savedTab
 		switch t := t.(type) {
 		case *listTab:
@@ -171,8 +198,8 @@ func (m *Model) snapshot() {
 		case *helmTab:
 			st.View = "ext-helm"
 		case *dashTab:
-			if strings.HasPrefix(t.dashKey, "kyverno-obj:") {
-				continue // the results of one object
+			if strings.Contains(t.dashKey, ":") {
+				continue // about one object
 			}
 			st.View = t.dashKey
 		case *contextsTab:
@@ -186,9 +213,6 @@ func (m *Model) snapshot() {
 			cs.Active = len(cs.Tabs)
 		}
 		cs.Tabs = append(cs.Tabs, st)
-		if l := listOf(t); l != nil && l.sortCol != "" {
-			m.state.Sorts[sortKey(t)] = savedSort{Col: l.sortCol, Desc: l.desc}
-		}
 	}
 	m.state.Context = m.client.Context
 	m.state.Contexts[m.client.Context] = cs
@@ -246,11 +270,11 @@ func (m *Model) restoreTabs(context string) (bool, tea.Cmd) {
 				continue // e.g. a CRD that was removed
 			}
 			l := newListTab(m, r)
-			l.wide = st.Wide
+			l.wide = l.wide || st.Wide
 			m.addTab(l)
 		case st.View == "top-pods" && st.Node != "":
 			cmds = append(cmds, m.openTop(false, st.Node))
-		case st.View == "ext-alerts" || st.View == "ext-opencost":
+		case st.View == "ext-alerts" || st.View == "ext-opencost" || st.View == "ext-linstor" && !hasLinstor(m):
 			m.pendingViews = append(m.pendingViews, st.View) // their service is not detected yet
 		case st.View != "":
 			if strings.HasPrefix(st.View, "ext-") && st.View != "ext-helm" && !m.viewAvailable(st.View) {

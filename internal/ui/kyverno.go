@@ -204,7 +204,7 @@ func loadKyverno(ctx context.Context, env dashEnv) ([]dashSection, error) {
 			okBad(total.Error == 0, fmt.Sprintf("%d error", total.Error)), styleWarn.Render(fmt.Sprintf("%d warn", total.Warn)),
 			styleDim.Render(fmt.Sprintf("%d skip · %s", total.Skip, plural(nReports, "report", "reports")))))})
 	} else {
-		sum.lines = append(sum.lines, dashLine{text: kv("report results", styleErr.Render(firstLine(rerr.Error())))})
+		sum.lines = append(sum.lines, dashLine{text: kv("report results", styleErr.Render(kube.FirstLine(rerr.Error())))})
 	}
 	sum.lines = append(sum.lines, dashLine{text: styleDim.Render("⏎ on a policy or a result: actions · F on a policy (list): Audit ⇄ Enforce · K on any object: its results")})
 
@@ -523,7 +523,7 @@ func (m *Model) togglePolicyMode(r kube.Resource, row kube.Row) tea.Cmd {
 		if err != nil {
 			return statusMsg{err.Error(), true}
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			msg := fmt.Sprintf("Switch %s from %s to %s?", objName(r, row), cur, next)
 			if next == "Enforce" {
 				msg += "\nRequests that violate it will be refused, deployments included. Check its report results first."

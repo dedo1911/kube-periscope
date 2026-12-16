@@ -231,7 +231,7 @@ func (t *relatedTab) lines(m *Model, w, h int, focused bool) []string {
 	case t.loading:
 		bar += "  " + styleDim.Render("loading…")
 	case t.err != nil:
-		bar += "  " + styleErr.Render("⚠ "+firstLine(t.err.Error()))
+		bar += "  " + styleErr.Render("⚠ "+kube.FirstLine(t.err.Error()))
 	}
 	out := []string{fit(bar, w)}
 	rows := h - relatedRowsY

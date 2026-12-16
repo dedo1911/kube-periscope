@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -14,40 +15,95 @@ import (
 	"github.com/dedo1911/kube-periscope/internal/kube"
 )
 
-// extension is a well-known add-on with its own dashboard.
+// extension is a well-known add-on with its own view.
 type extension struct {
-	key   string
-	name  string
-	desc  string
-	group string // API group whose presence means "installed" ("" = special)
+	key  string
+	name string
+	desc string
+	// It is installed when the cluster serves the API group, or when has
+	// says so.
+	group string
+	has   func(m *Model) bool
+	// Its view is the dashboard filled by load, or what open opens.
+	load dashLoader
+	open func(m *Model) tea.Cmd
 }
 
-var extensions = []extension{
-	{"ext-helm", "Helm", "releases, values, manifests, history, rollback and uninstall", ""},
-	{"ext-flux", "Flux", "Kustomizations, HelmReleases and sources: readiness, reconcile, suspend", "kustomize.toolkit.fluxcd.io"},
-	{"ext-certmanager", "cert-manager", "certificate expiry and issuer health", "cert-manager.io"},
-	{"ext-eso", "External Secrets", "sync status of ExternalSecrets and stores, force sync", "external-secrets.io"},
-	{"ext-databases", "Databases", "Percona, MariaDB, Zalando, MySQL, MongoDB, Dragonfly, CNPG: health and backups", ""},
-	{"ext-gateway", "Gateway API", "gateways, listeners, routes with problems, Envoy Gateway policies", "gateway.networking.k8s.io"},
-	{"ext-cilium", "Cilium", "agents, endpoints, LoadBalancer IP pools and L2 announcements, policies", "cilium.io"},
-	{"ext-promop", "Prometheus Operator", "targets per ServiceMonitor/PodMonitor, down targets, rule errors", "monitoring.coreos.com"},
-	{"ext-arc", "Actions runners", "GitHub Actions runner scale sets, runners and their jobs", "actions.github.com"},
-	{"ext-velero", "Velero", "backups, schedules and missed runs, storage locations, restores, data movers", "velero.io"},
-	{"ext-externaldns", "external-dns", "DNS records requested through DNSEndpoints, duplicates, controllers", "externaldns.k8s.io"},
-	{"ext-kubevirt", "KubeVirt", "virtual machines, data volumes; start, stop and restart", "kubevirt.io"},
-	{"ext-fail8ban", "fail8ban", "ban targets, sources, detections, log inputs, what needs attention", "fail8ban.io"},
-	{"ext-linstor", "LINSTOR", "Piraeus/LINSTOR nodes, storage pools, DRBD replicas, volume snapshots", ""},
-	{"ext-keda", "KEDA", "ScaledObjects and ScaledJobs, pause and resume", "keda.sh"},
-	{"ext-kyverno", "Kyverno", "policies, Audit/Enforce, policy report violations, exceptions", "kyverno.io"},
-	{"ext-alerts", "Prometheus alerts", "firing alerts from Alertmanager", ""},
-	{"ext-opencost", "OpenCost", "costs by namespace, workload or pod", ""},
-}
+var extensions []extension
 
+// Filled here and not in the declaration: the views refer to extensions too.
 // The sidebar and the extensions page list them by name, whatever the case.
 func init() {
+	extensions = []extension{
+		{key: "ext-alerts", name: "Prometheus alerts", desc: "firing alerts from Alertmanager",
+			has: func(m *Model) bool { return m.alertmanager != nil }, open: openAlerts},
+		{key: "ext-argocd", name: "Argo CD", desc: "applications: sync, health, what is out of sync; sync, refresh, differences",
+			has: hasArgo, load: loadArgo},
+		{key: "ext-arc", name: "Actions runners", desc: "GitHub Actions runner scale sets, runners and their jobs",
+			group: "actions.github.com", load: loadARC},
+		{key: "ext-certmanager", name: "cert-manager", desc: "certificate expiry and issuer health",
+			group: "cert-manager.io", load: loadCertManager},
+		{key: "ext-cilium", name: "Cilium", desc: "agents, endpoints, LoadBalancer IP pools and L2 announcements, policies",
+			group: "cilium.io", load: loadCilium},
+		{key: "ext-databases", name: "Databases", desc: "Percona, MariaDB, Zalando, MySQL, MongoDB, Dragonfly, CNPG: health and backups",
+			has: func(m *Model) bool { return installedDatabases(m.catalog) }, load: loadDatabases},
+		{key: "ext-eso", name: "External Secrets", desc: "sync status of ExternalSecrets and stores, force sync",
+			group: "external-secrets.io", load: loadESO},
+		{key: "ext-externaldns", name: "external-dns", desc: "DNS records requested through DNSEndpoints, duplicates, controllers",
+			group: "externaldns.k8s.io", load: loadExternalDNS},
+		{key: "ext-fail8ban", name: "fail8ban", desc: "ban targets, sources, detections, log inputs, what needs attention",
+			group: "fail8ban.io", load: loadFail8ban},
+		{key: "ext-flux", name: "Flux", desc: "Kustomizations, HelmReleases and sources: readiness, reconcile, suspend",
+			group: "kustomize.toolkit.fluxcd.io", load: loadFlux},
+		{key: "ext-gateway", name: "Gateway API", desc: "gateways, listeners, routes with problems, Envoy Gateway policies",
+			group: "gateway.networking.k8s.io", load: loadGateway},
+		{key: "ext-helm", name: "Helm", desc: "releases, values, manifests, history, rollback and uninstall",
+			has: func(m *Model) bool { return m.catalog != nil }, open: (*Model).openHelm},
+		{key: "ext-keda", name: "KEDA", desc: "ScaledObjects and ScaledJobs, pause and resume",
+			group: "keda.sh", load: loadKEDA},
+		{key: "ext-kubevirt", name: "KubeVirt", desc: "virtual machines, data volumes; start, stop and restart",
+			group: "kubevirt.io", load: loadKubeVirt},
+		{key: "ext-kyverno", name: "Kyverno", desc: "policies, Audit/Enforce, policy report violations, exceptions",
+			group: "kyverno.io", load: loadKyverno},
+		{key: "ext-linstor", name: "LINSTOR", desc: "Piraeus/LINSTOR nodes, storage pools, DRBD replicas, volume snapshots",
+			has: hasLinstor, open: openLinstor},
+		{key: "ext-opencost", name: "OpenCost", desc: "costs by namespace, workload or pod",
+			has: func(m *Model) bool { return m.opencost != nil }, open: openOpenCost},
+		{key: "ext-promop", name: "Prometheus Operator", desc: "targets per ServiceMonitor/PodMonitor, down targets, rule errors",
+			group: "monitoring.coreos.com", load: loadPromOperator},
+		{key: "ext-velero", name: "Velero", desc: "backups, schedules and missed runs, storage locations, restores, data movers",
+			group: "velero.io", load: loadVelero},
+	}
 	sort.SliceStable(extensions, func(i, j int) bool {
 		return strings.ToLower(extensions[i].name) < strings.ToLower(extensions[j].name)
 	})
+}
+
+func hasLinstor(m *Model) bool {
+	if m.linstor != nil {
+		return true
+	}
+	_, ok := findKind(m.catalog, piraeusGroup, "LinstorCluster")
+	return ok
+}
+
+func openLinstor(m *Model) tea.Cmd {
+	return m.openDash("ext-linstor", "LINSTOR", loadLinstor(m.linstor), nil, nil)
+}
+
+func openAlerts(m *Model) tea.Cmd {
+	if m.alertmanager == nil {
+		return m.setStatus("no Alertmanager service found", true)
+	}
+	return m.openDash("ext-alerts", "Alerts", loadAlerts(*m.alertmanager), nil, nil)
+}
+
+func openOpenCost(m *Model) tea.Cmd {
+	if m.opencost == nil {
+		return m.setStatus("no OpenCost service found", true)
+	}
+	return m.openDash("ext-opencost", "OpenCost", loadOpenCost(*m.opencost), openCostButtons,
+		map[string]string{"window": "7d", "aggregate": "namespace"})
 }
 
 type extDetectedMsg struct {
@@ -57,7 +113,8 @@ type extDetectedMsg struct {
 	linstor      *kube.ServiceRef
 }
 
-// detectServices looks for Alertmanager and OpenCost services.
+// detectServices looks for the services of Alertmanager, OpenCost and
+// LINSTOR.
 func (m *Model) detectServices() tea.Cmd {
 	c := m.client
 	if c == nil {
@@ -73,37 +130,19 @@ func (m *Model) detectServices() tea.Cmd {
 		if oc, ok := discoverOpenCost(ctx, c); ok {
 			msg.opencost = &oc
 		}
+		if ls, ok := discoverLinstor(ctx, c); ok {
+			msg.linstor = &ls
+		}
 		return msg
 	}
 }
 
 // installed reports whether an extension is present in the cluster.
 func (m *Model) installed(e extension) bool {
-	switch e.key {
-	case "ext-helm":
-		return m.catalog != nil
-	case "ext-alerts":
-		return m.alertmanager != nil
-	case "ext-opencost":
-		return m.opencost != nil
-	case "ext-databases":
-		return installedDatabases(m.catalog)
-	case "ext-linstor":
-		if m.linstor != nil {
-			return true
-		}
-		_, ok := findKind(m.catalog, piraeusGroup, "LinstorCluster")
-		return ok
+	if e.has != nil {
+		return e.has(m)
 	}
-	if m.catalog == nil {
-		return false
-	}
-	for _, r := range m.catalog.All {
-		if r.Group == e.group {
-			return true
-		}
-	}
-	return false
+	return m.catalog != nil && slices.ContainsFunc(m.catalog.All, func(r kube.Resource) bool { return r.Group == e.group })
 }
 
 // extensionViews lists the installed extensions for the sidebar.
@@ -118,52 +157,17 @@ func (m *Model) extensionViews() []viewDef {
 }
 
 func (m *Model) openExtension(key string) tea.Cmd {
-	switch key {
-	case "extensions":
-		return m.openDash("extensions", "Extensions", m.loadExtensionsPage(), nil, nil)
-	case "ext-helm":
-		return m.openHelm()
-	case "ext-flux":
-		return m.openDash(key, "Flux", loadFlux, nil, nil)
-	case "ext-certmanager":
-		return m.openDash(key, "cert-manager", loadCertManager, nil, nil)
-	case "ext-eso":
-		return m.openDash(key, "External Secrets", loadESO, nil, nil)
-	case "ext-databases":
-		return m.openDash(key, "Databases", loadDatabases, nil, nil)
-	case "ext-gateway":
-		return m.openDash(key, "Gateway API", loadGateway, nil, nil)
-	case "ext-cilium":
-		return m.openDash(key, "Cilium", loadCilium, nil, nil)
-	case "ext-promop":
-		return m.openDash(key, "Prometheus Operator", loadPromOperator, nil, nil)
-	case "ext-arc":
-		return m.openDash(key, "Actions runners", loadARC, nil, nil)
-	case "ext-velero":
-		return m.openDash(key, "Velero", loadVelero, nil, nil)
-	case "ext-externaldns":
-		return m.openDash(key, "external-dns", loadExternalDNS, nil, nil)
-	case "ext-kubevirt":
-		return m.openDash(key, "KubeVirt", loadKubeVirt, nil, nil)
-	case "ext-fail8ban":
-		return m.openDash(key, "fail8ban", loadFail8ban, nil, nil)
-	case "ext-linstor":
-		return m.openDash(key, "LINSTOR", loadLinstor(m.linstor), nil, nil)
-	case "ext-keda":
-		return m.openDash(key, "KEDA", loadKEDA, nil, nil)
-	case "ext-kyverno":
-		return m.openDash(key, "Kyverno", loadKyverno, nil, nil)
-	case "ext-alerts":
-		if m.alertmanager == nil {
-			return m.setStatus("no Alertmanager service found", true)
+	if key == "extensions" {
+		return m.openDash(key, "Extensions", m.loadExtensionsPage(), nil, nil)
+	}
+	for _, e := range extensions {
+		switch {
+		case e.key != key:
+		case e.open != nil:
+			return e.open(m)
+		default:
+			return m.openDash(key, e.name, e.load, nil, nil)
 		}
-		return m.openDash(key, "Alerts", loadAlerts(*m.alertmanager), nil, nil)
-	case "ext-opencost":
-		if m.opencost == nil {
-			return m.setStatus("no OpenCost service found", true)
-		}
-		return m.openDash(key, "OpenCost", loadOpenCost(*m.opencost), openCostButtons,
-			map[string]string{"window": "7d", "aggregate": "namespace"})
 	}
 	return nil
 }

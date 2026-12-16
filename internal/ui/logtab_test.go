@@ -24,7 +24,7 @@ func TestSplitTimestamp(t *testing.T) {
 
 func bareLogTab() *logTab {
 	return &logTab{selected: map[string]bool{}, streams: map[string]context.CancelFunc{}, known: map[string]bool{},
-		ping: func() {}, v: newViewer()}
+		ping: func() {}, v: newViewer(), dirty: -1}
 }
 
 func TestLogEntriesAreTimeOrdered(t *testing.T) {
@@ -32,7 +32,7 @@ func TestLogEntriesAreTimeOrdered(t *testing.T) {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	lt.add(logEntry{ts: base.Add(1 * time.Second), pod: "a", text: "a1"})
 	lt.add(logEntry{ts: base.Add(3 * time.Second), pod: "a", text: "a3"})
-	gen := lt.gen
+	lt.withView(func(l []string, gen int) { lt.v.wrap = true; lt.v.display(l, 80, gen) })
 	// the tail of a second pod arrives later but is older
 	lt.add(logEntry{ts: base.Add(2 * time.Second), pod: "b", text: "b2"})
 	lt.add(logEntry{ts: base.Add(4 * time.Second), pod: "b", text: "b4"})
@@ -43,9 +43,11 @@ func TestLogEntriesAreTimeOrdered(t *testing.T) {
 	if strings.Join(got, ",") != "a1,b2,a3,b4" {
 		t.Errorf("order = %v", got)
 	}
-	if lt.gen == gen {
-		t.Error("an insertion in the middle must invalidate the viewer cache")
-	}
+	lt.withView(func(l []string, gen int) {
+		if w := lt.v.display(l, 80, gen); strings.Join(w, ",") != "a1,b2,a3,b4" {
+			t.Errorf("the viewer still shows the lines before the insertion: %v", w)
+		}
+	})
 }
 
 func TestLogPrefixes(t *testing.T) {
@@ -68,7 +70,10 @@ func TestLogPrefixes(t *testing.T) {
 	if got := ansi.Strip(lt.rendered[0]); got != "app     │ hello" {
 		t.Errorf("two containers: %q", got)
 	}
-	lt.setTimestamps(true)
+	lt.timestamps = true
+	lt.mu.Lock()
+	lt.reformat()
+	lt.mu.Unlock()
 	if got := ansi.Strip(lt.rendered[0]); !strings.Contains(got, "│ 20") {
 		t.Errorf("timestamps: %q", got)
 	}

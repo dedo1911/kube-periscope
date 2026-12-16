@@ -10,8 +10,6 @@ import (
 	"github.com/dedo1911/kube-periscope/internal/kube"
 )
 
-type pfEndedMsg struct{ f *kube.Forward }
-
 // pfTab lists the active port-forwards.
 type pfTab struct {
 	tabID  int
@@ -27,7 +25,7 @@ func (t *pfTab) title() string            { return "Port Forwards" }
 func (t *pfTab) boxTitle(m *Model) string { return fmt.Sprintf("Port Forwards · %d", len(m.forwards)) }
 func (t *pfTab) close()                   {}
 
-func (t *pfTab) selected(m *Model) *kube.Forward {
+func (t *pfTab) selected(m *Model) *forward {
 	if t.cursor < 0 || t.cursor >= len(m.forwards) {
 		return nil
 	}
@@ -39,10 +37,17 @@ func (t *pfTab) stopSelected(m *Model) tea.Cmd {
 	if f == nil {
 		return nil
 	}
-	f.Stop()
+	f.stop()
 	m.forwards = append(m.forwards[:t.cursor], m.forwards[t.cursor+1:]...)
 	t.cursor = min(t.cursor, max(len(m.forwards)-1, 0))
 	return m.setStatus("stopped "+f.String(), false)
+}
+
+func podOf(f *forward) string {
+	if f.conn == nil || f.res.Is("", "pods") && f.conn.Pod == f.name {
+		return ""
+	}
+	return f.conn.Pod
 }
 
 func openURL(url string) error {
@@ -63,7 +68,10 @@ func (t *pfTab) openSelected(m *Model) tea.Cmd {
 	if f == nil {
 		return nil
 	}
-	url := fmt.Sprintf("http://localhost:%d", f.LocalPort)
+	if f.conn == nil {
+		return m.setStatus(f.String()+" is not connected", true)
+	}
+	url := fmt.Sprintf("http://localhost:%d", f.local)
 	if err := openURL(url); err != nil {
 		return m.errStatus(err)
 	}
@@ -80,6 +88,10 @@ func (t *pfTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		return true, t.stopSelected(m)
 	case "enter", "o":
 		return true, t.openSelected(m)
+	case "r":
+		if f := t.selected(m); f != nil && f.conn == nil {
+			return true, m.connectForward(f)
+		}
 	default:
 		return false, nil
 	}
@@ -87,7 +99,7 @@ func (t *pfTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 }
 
 func (t *pfTab) hints(m *Model) []string {
-	return []string{keyHint("⏎", "open in browser"), keyHint("d", "stop"), keyHint("f", "on a pod/service: new forward")}
+	return []string{keyHint("⏎", "open in browser"), keyHint("d", "stop"), keyHint("r", "retry now"), keyHint("f", "on a pod/service: new forward")}
 }
 
 func (t *pfTab) lines(m *Model, w, h int, focused bool) []string {
@@ -98,15 +110,15 @@ func (t *pfTab) lines(m *Model, w, h int, focused bool) []string {
 			styleDim.Render(" (or right click → Port forward)."))
 	}
 	for i, f := range m.forwards {
-		state := styleOK.Render("● active")
-		if done, err := f.State(); done {
-			state = styleErr.Render("ended")
-			if err != nil {
-				state = styleErr.Render("⚠ " + firstLine(err.Error()))
-			}
+		state := styleOK.Render("● active") + styleDim.Render(" "+podOf(f))
+		switch {
+		case f.conn == nil && f.err != nil:
+			state = styleErr.Render("⚠ retrying: " + kube.FirstLine(f.err.Error()))
+		case f.conn == nil:
+			state = styleWarn.Render("connecting…")
 		}
-		left := fmt.Sprintf(" %-22s %-40s %-14s ", fmt.Sprintf("localhost:%d", f.LocalPort),
-			fmt.Sprintf("%s:%d", f.Target, f.RemotePort), f.Namespace)
+		left := fmt.Sprintf(" %-22s %-40s %-14s ", fmt.Sprintf("localhost:%d", f.local),
+			trunc(fmt.Sprintf("%s:%d", f.target(), f.remote), 40), trunc(f.ns, 14))
 		btns, spans := renderButtons([]button{{label: "open"}, {label: "stop"}}, len([]rune(left)))
 		line := left + btns + "  " + state
 		t.spans = append(t.spans, [2][2]int{spans[0], spans[1]})

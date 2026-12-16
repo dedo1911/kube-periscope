@@ -5,8 +5,10 @@
 package kube
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 
 	"k8s.io/client-go/discovery"
@@ -79,6 +81,9 @@ type Client struct {
 
 	// Perms caches what the user is allowed to do (SelfSubjectAccessReview).
 	Perms *Permissions
+
+	// exec replaces the remote execution of commands in tests.
+	exec func(ctx context.Context, command []string, stdin io.Reader, stdout, stderr io.Writer) error
 }
 
 // Connect builds the clients for context (empty: the current context).

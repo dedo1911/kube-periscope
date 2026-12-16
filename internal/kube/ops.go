@@ -17,7 +17,9 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/yaml"
 )
 
 // ---- drain ------------------------------------------------------------------
@@ -178,7 +180,7 @@ func (c *Client) evictAndWait(ctx context.Context, p corev1.Pod, retry time.Dura
 			return err
 		}
 		if !warned {
-			fmt.Fprintf(out, "… %s/%s: %s; retrying\n", p.Namespace, p.Name, firstLineOf(err.Error()))
+			fmt.Fprintf(out, "… %s/%s: %s; retrying\n", p.Namespace, p.Name, FirstLine(err.Error()))
 			warned = true
 		}
 		select {
@@ -201,11 +203,6 @@ func (c *Client) evictAndWait(ctx context.Context, p corev1.Pod, retry time.Dura
 		case <-time.After(time.Second):
 		}
 	}
-}
-
-func firstLineOf(s string) string {
-	s, _, _ = strings.Cut(s, "\n")
-	return s
 }
 
 // ---- cron jobs ---------------------------------------------------------------
@@ -270,6 +267,8 @@ type Revision struct {
 	Images  []string
 	Cause   string // kubernetes.io/change-cause
 	Name    string // the ReplicaSet or ControllerRevision
+	// Template is its pod template as YAML, to compare revisions.
+	Template string
 }
 
 // Rollbackable reports whether a rollout history applies.
@@ -303,7 +302,7 @@ func (c *Client) Revisions(ctx context.Context, r Resource, ns, name string) ([]
 			out = append(out, Revision{
 				Number: n, Current: rs.Annotations[revisionAnnotation] == cur,
 				Created: rs.CreationTimestamp.Time, Images: images(rs.Spec.Template.Spec),
-				Cause: rs.Annotations[changeCause], Name: rs.Name,
+				Cause: rs.Annotations[changeCause], Name: rs.Name, Template: deploymentTemplate(&rs),
 			})
 		}
 	case "statefulsets.apps", "daemonsets.apps":
@@ -317,22 +316,22 @@ func (c *Client) Revisions(ctx context.Context, r Resource, ns, name string) ([]
 		}
 		curName := ""
 		if r.Is("apps", "statefulsets") {
-			curName, _, _ = nestedString(obj.Object, "status", "updateRevision")
+			curName, _, _ = unstructured.NestedString(obj.Object, "status", "updateRevision")
 		}
-		var max int64
+		var newest int64
 		for _, cr := range l.Items {
 			if !ownedBy(cr.OwnerReferences, string(obj.GetUID())) {
 				continue
 			}
 			rev := Revision{Number: cr.Revision, Created: cr.CreationTimestamp.Time, Name: cr.Name, Cause: cr.Annotations[changeCause]}
-			rev.Images = revisionImages(cr.Data.Raw)
+			rev.Images, rev.Template = revisionImages(cr.Data.Raw), revisionTemplate(cr.Data.Raw)
 			rev.Current = curName != "" && cr.Name == curName
-			max = maxInt(max, cr.Revision)
+			newest = max(newest, cr.Revision)
 			out = append(out, rev)
 		}
 		if curName == "" {
 			for i := range out {
-				out[i].Current = out[i].Number == max
+				out[i].Current = out[i].Number == newest
 			}
 		}
 	default:
@@ -340,29 +339,6 @@ func (c *Client) Revisions(ctx context.Context, r Resource, ns, name string) ([]
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Number > out[j].Number })
 	return out, nil
-}
-
-func maxInt(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-func nestedString(obj map[string]any, path ...string) (string, bool, error) {
-	var cur any = obj
-	for _, p := range path {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return "", false, nil
-		}
-		cur, ok = m[p]
-		if !ok {
-			return "", false, nil
-		}
-	}
-	s, ok := cur.(string)
-	return s, ok, nil
 }
 
 func ownedBy(refs []metav1.OwnerReference, uid string) bool {
@@ -414,6 +390,27 @@ func revisionImages(raw []byte) []string {
 		return nil
 	}
 	return images(data.Spec.Template.Spec)
+}
+
+func deploymentTemplate(rs *appsv1.ReplicaSet) string {
+	t := rs.Spec.Template.DeepCopy()
+	delete(t.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+	b, _ := yaml.Marshal(t)
+	return string(b)
+}
+
+func revisionTemplate(raw []byte) string {
+	var data struct {
+		Spec struct {
+			Template map[string]any `json:"template"`
+		} `json:"spec"`
+	}
+	if json.Unmarshal(raw, &data) != nil {
+		return ""
+	}
+	delete(data.Spec.Template, "$patch")
+	b, _ := yaml.Marshal(data.Spec.Template)
+	return string(b)
 }
 
 // Rollback rolls a workload back to revision rev, like kubectl rollout undo

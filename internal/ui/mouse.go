@@ -117,13 +117,13 @@ func (m *Model) mouseTabs(e tea.MouseMsg) tea.Cmd {
 		switch e.Button {
 		case tea.MouseButtonLeft:
 			if e.X >= r[1] {
-				m.closeTab(i)
+				m.askCloseTab(i)
 				return nil
 			}
 			m.active = i
 			m.focus = focusMain
 		case tea.MouseButtonMiddle:
-			m.closeTab(i)
+			m.askCloseTab(i)
 		}
 		return nil
 	}

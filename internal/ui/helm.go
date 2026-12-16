@@ -28,13 +28,10 @@ type helmMsg struct {
 	err   error
 }
 
-type helmTickMsg struct{ tab int }
-
 // helmTab lists the Helm releases.
 type helmTab struct {
 	*listTab
-	fetching bool
-	flux     map[string]string // "ns/release" → HelmRelease managing it
+	refresher
 }
 
 func (m *Model) openHelm() tea.Cmd {
@@ -46,7 +43,9 @@ func (m *Model) openHelm() tea.Cmd {
 		}
 	}
 	l := newListTabNoWatch(m, helmRes)
-	ht := &helmTab{listTab: l}
+	ht := &helmTab{listTab: l, refresher: refresher{kind: "helm", def: dashInterval}}
+	l.extra = []button{}
+	l.toolbar = func(m *Model) []button { return refreshButtons(m, ht) }
 	m.applySavedSort("helm", l)
 	m.addTab(ht)
 	return ht.fetch(m)
@@ -72,21 +71,25 @@ func (t *helmTab) close() {}
 func (t *helmTab) retargetNS(m *Model, ns string) tea.Cmd {
 	t.ns = ns
 	t.table = nil
-	return t.fetch(m)
+	return refetch(m, t)
 }
 
 func (t *helmTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
-	if !t.filtering && (k.String() == "r" || k.String() == "ctrl+r") {
-		return true, t.fetch(m)
+	if !t.filtering {
+		switch k.String() {
+		case "r", "ctrl+r":
+			return true, t.fetch(m)
+		case "i":
+			return true, pickRefresh(m, t)
+		}
 	}
 	return t.listTab.key(m, k)
 }
 
 func (t *helmTab) fetch(m *Model) tea.Cmd {
-	if m.client == nil || t.fetching {
+	if m.client == nil || !t.begin() {
 		return nil
 	}
-	t.fetching = true
 	c, cat, ns, id := m.client, m.catalog, t.ns, t.tabID
 	return func() tea.Msg {
 		ctx, cancel := contextTimeout(60 * time.Second)
@@ -96,11 +99,12 @@ func (t *helmTab) fetch(m *Model) tea.Cmd {
 	}
 }
 
-func (t *helmTab) applyHelm(msg helmMsg) tea.Cmd {
-	t.fetching = false
-	t.apply(kube.Update{Table: msg.table, Err: msg.err})
-	id := t.tabID
-	return tea.Tick(dashInterval, func(time.Time) tea.Msg { return helmTickMsg{tab: id} })
+func (t *helmTab) applyHelm(m *Model, msg helmMsg) tea.Cmd {
+	stale, cmd := end(m, t)
+	if !stale {
+		t.apply(kube.Update{Table: msg.table, Err: msg.err})
+	}
+	return cmd
 }
 
 // fluxManaged maps "storageNamespace/releaseName" to the Flux HelmRelease
@@ -280,9 +284,9 @@ func (m *Model) helmCLI(args ...string) tea.Cmd {
 			if msg == "" {
 				msg = err.Error()
 			}
-			return statusMsg{"helm: " + firstLine(msg), true}
+			return statusMsg{"helm: " + kube.FirstLine(msg), true}
 		}
-		return statusMsg{"helm: " + firstLine(msg), false}
+		return statusMsg{"helm: " + kube.FirstLine(msg), false}
 	}
 }
 

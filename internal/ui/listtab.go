@@ -82,25 +82,30 @@ type listTab struct {
 	table   *kube.Table
 	metrics map[string]kube.Usage
 	err     error
+	polling bool // not watched: read again every few seconds
 	updated time.Time
 
 	cols    []column
 	rows    []int // indexes into table.Rows, filtered and sorted
 	cursor  int
 	offset  int
-	selKey  string // key of the selected row, kept across updates
+	marked  map[string]string // rows marked for a bulk action: key → UID
+	selKey  string            // key of the selected row, kept across updates
 	sortCol string
 	desc    bool
 	wide    bool
-	xoff    int // horizontal scroll, in cells
-	maxX    int // largest useful xoff, from the last render
+	prefKey string // the kind of list, for its saved preferences
+	xoff    int    // horizontal scroll, in cells
+	maxX    int    // largest useful xoff, from the last render
 
 	filter    textinput.Model
 	filtering bool
+	filterErr error // what is wrong with the text of the filter
 
 	btnSpans  [][2]int
 	buttons   []button
-	extra     []button // tab-specific buttons shown before the standard ones
+	extra     []button                // tab-specific buttons shown before the standard ones
+	toolbar   func(m *Model) []button // buttons shown after the standard ones
 	headSpans [][2]int
 	lastClick time.Time
 	lastRow   int
@@ -154,6 +159,9 @@ func (l *listTab) boxTitle(m *Model) string {
 			t += fmt.Sprintf(" · %d", len(l.table.Rows))
 		}
 	}
+	if n := len(l.marked); n > 0 {
+		t += fmt.Sprintf(" · %d marked", n)
+	}
 	return t
 }
 
@@ -168,7 +176,7 @@ func (l *listTab) retarget(m *Model, ns string) {
 	}
 	l.ns = ns
 	l.table, l.err, l.metrics = nil, nil, nil
-	l.rows = nil
+	l.rows, l.marked = nil, nil
 	if m.client == nil {
 		return
 	}
@@ -188,9 +196,10 @@ func (l *listTab) apply(u kube.Update) {
 	l.err = u.Err
 	if u.Table != nil {
 		l.table = u.Table
+		l.pruneMarks()
 		l.updated = time.Now()
 	}
-	l.metrics = u.Metrics
+	l.metrics, l.polling = u.Metrics, u.Polling
 	l.buildColumns()
 	l.refresh()
 }
@@ -297,21 +306,12 @@ func (l *listTab) refresh() {
 		l.rows = nil
 		return
 	}
-	terms := strings.Fields(strings.ToLower(l.filter.Value()))
+	var f *lineFilter
+	f, l.filterErr = parseFilter(l.filter.Value(), true)
 	l.rows = l.rows[:0]
 	for i, r := range l.table.Rows {
-		if len(terms) > 0 {
-			hay := strings.ToLower(r.Namespace + " " + strings.Join(r.Cells, " "))
-			ok := true
-			for _, t := range terms {
-				if !strings.Contains(hay, t) {
-					ok = false
-					break
-				}
-			}
-			if !ok {
-				continue
-			}
+		if !f.match(r.Namespace+" "+strings.Join(r.Cells, " "), r.Labels) {
+			continue
 		}
 		l.rows = append(l.rows, i)
 	}
@@ -400,8 +400,9 @@ func (l *listTab) cycleSort() {
 	l.refresh()
 }
 
-func (l *listTab) toggleWide() {
+func (l *listTab) toggleWide(m *Model) {
 	l.wide = !l.wide
+	m.state.Wide[l.prefKey] = l.wide
 	l.buildColumns()
 	l.refresh()
 }
@@ -452,7 +453,15 @@ func (l *listTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		l.move(len(l.rows))
 	case "/":
 		return true, l.startFilter()
+	case " ":
+		l.toggleMark()
+	case "ctrl+a":
+		l.markAll()
 	case "esc":
+		if len(l.marked) > 0 {
+			l.marked = nil
+			return true, nil
+		}
 		if l.filter.Value() != "" {
 			l.filter.SetValue("")
 			l.refresh()
@@ -464,7 +473,7 @@ func (l *listTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	case "right":
 		l.xoff = min(l.xoff+8, l.maxX)
 	case "w":
-		l.toggleWide()
+		l.toggleWide(m)
 	case "N":
 		if m.catalog != nil {
 			if r, ok := m.catalog.Find(l.res.ID()); ok {
@@ -485,6 +494,9 @@ func (l *listTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	default:
 		if r := l.selected(); r != nil {
 			if a := findAction(m, l.res, *r, k.String()); a != nil {
+				if _, bulk := bulkActions[a.id]; bulk && len(l.marked) > 0 {
+					return true, m.runBulk(l, a.id)
+				}
 				return true, m.runAction(*a, l.res, *r)
 			}
 		}
@@ -497,6 +509,15 @@ func (l *listTab) hints(m *Model) []string {
 	if l.filtering {
 		return []string{keyHint("enter", "done"), keyHint("esc", "clear"), keyHint("↑↓", "move")}
 	}
+	if n := len(l.marked); n > 0 {
+		h := []string{styleAccent.Render(fmt.Sprintf("%d marked", n)), keyHint("space", "mark"), keyHint("a", "actions on them")}
+		for _, a := range actionsFor(m, l.res, l.markedRows()[0]) {
+			if _, ok := bulkActions[a.id]; ok && a.keys[0] != "" {
+				h = append(h, keyHint(a.keys[0], a.id))
+			}
+		}
+		return append(h, keyHint("esc", "unmark"))
+	}
 	h := []string{keyHint("⏎", defaultActionLabel(l.res)), keyHint("a", "actions")}
 	if r := l.selected(); r != nil {
 		for _, a := range actionsFor(m, l.res, *r) {
@@ -505,7 +526,7 @@ func (l *listTab) hints(m *Model) []string {
 			}
 		}
 	}
-	h = append(h, keyHint("/", "filter"), keyHint("w", "wide"))
+	h = append(h, keyHint("/", "filter"), keyHint("space", "mark"), keyHint("w", "wide"))
 	if l.extra == nil && l.res.Can("create") && !m.opts.ReadOnly {
 		h = append(h, keyHint("N", "new"))
 	}
@@ -574,11 +595,14 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 	// toolbar
 	l.buttons = append(append([]button(nil), l.extra...), []button{
 		{label: "/ " + orDefault(l.filter.Value(), "filter"), on: l.filtering || l.filter.Value() != "", act: func(m *Model) tea.Cmd { return l.startFilter() }},
-		{label: "wide", on: l.wide, act: func(m *Model) tea.Cmd { l.toggleWide(); return nil }},
+		{label: "wide", on: l.wide, act: func(m *Model) tea.Cmd { l.toggleWide(m); return nil }},
 		{label: "actions ▾", act: func(m *Model) tea.Cmd { return m.openActionMenu(l, -1, -1) }},
 	}...)
 	if l.extra == nil && l.res.Can("create") && !m.opts.ReadOnly {
 		l.buttons = append(l.buttons, button{label: "+ new", act: func(m *Model) tea.Cmd { return m.newResource(l.res) }})
+	}
+	if l.toolbar != nil {
+		l.buttons = append(l.buttons, l.toolbar(m)...)
 	}
 	var bar string
 	if l.filtering {
@@ -599,12 +623,14 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 	}
 	info := ""
 	switch {
+	case l.filterErr != nil:
+		info = styleErr.Render("⚠ " + l.filterErr.Error())
 	case l.err != nil:
-		info = styleErr.Render("⚠ " + firstLine(l.err.Error()))
+		info = styleErr.Render("⚠ " + kube.FirstLine(l.err.Error()))
 	case l.table == nil:
 		info = styleDim.Render("loading…")
-	case l.watcher != nil && !l.res.Can("watch"):
-		info = styleDim.Render("polling")
+	case l.polling:
+		info = styleWarn.Render("● every 5s") + styleDim.Render(" (cannot be watched)")
 	default:
 		info = styleOK.Render("● live")
 	}
@@ -730,7 +756,14 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 			}
 			text.Reset()
 		}
-		text.WriteString(" ")
+		if _, ok := l.marked[r.Key()]; ok {
+			text.WriteString("●")
+			if i != l.cursor {
+				st, styled = styleAccent, true
+			}
+		} else {
+			text.WriteString(" ")
+		}
 		for ci, c := range l.cols {
 			if c.containers != nil {
 				if cs := c.containers(r); len(cs) > 0 {
@@ -813,9 +846,4 @@ func orDefault(s, d string) string {
 		return d
 	}
 	return s
-}
-
-func firstLine(s string) string {
-	l, _, _ := strings.Cut(s, "\n")
-	return l
 }

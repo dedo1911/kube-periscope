@@ -114,7 +114,14 @@ func orStr(a, b string) string {
 
 // NodeShellCommand enters the namespaces of the host's init process, giving
 // a root shell on the node.
-var NodeShellCommand = []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "sh", "-c", "clear; (bash || ash || sh)"}
+var NodeShellCommand = []string{"nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--", "sh", "-c", shellScript}
+
+// HelperPodLife is how long the pods Periscope starts for itself may run.
+// They are deleted when their tab is closed; if Periscope is killed before
+// it can, the cluster ends them.
+const HelperPodLife = 8 * time.Hour
+
+func helperDeadline() *int64 { return ptr(int64(HelperPodLife / time.Second)) }
 
 // CreateNodeShellPod starts a privileged pod on node, sharing the host's
 // PID, network and IPC namespaces, to exec NodeShellCommand in. Delete it
@@ -140,6 +147,7 @@ func (c *Client) CreateNodeShellPod(ctx context.Context, ns, node, image string)
 			HostIPC:                       true,
 			RestartPolicy:                 corev1.RestartPolicyNever,
 			TerminationGracePeriodSeconds: &grace,
+			ActiveDeadlineSeconds:         helperDeadline(),
 			Tolerations:                   []corev1.Toleration{{Operator: corev1.TolerationOpExists}},
 			PriorityClassName:             "",
 			Containers: []corev1.Container{{

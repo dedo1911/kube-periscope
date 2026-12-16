@@ -65,6 +65,9 @@ func newTermTabWith(m *Model, ns, pod, container string, command []string, label
 		defer sizes.Close()
 		defer cancel()
 		err := c.Exec(ctx, ns, pod, container, command, stdin, stdout, sizes)
+		if kube.ShellExit(err) {
+			err = nil
+		}
 		if err != nil && ctx.Err() == nil {
 			fmt.Fprintf(stdout, "\r\n\x1b[31m%s\x1b[0m\r\n", err)
 		}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +17,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/dedo1911/kube-periscope/internal/kube"
 )
@@ -24,8 +27,8 @@ const (
 	logTail        = 1000
 	logMaxLines    = 50000
 	podRefresh     = 5 * time.Second
-	reconnectDelay = 2 * time.Second
-	maxRetries     = 30
+	reconnectDelay = 2 * time.Second // grows up to reconnectMax while nothing comes
+	reconnectMax   = 10 * time.Second
 )
 
 // Colors given to pods in aggregated logs, as stern does.
@@ -68,10 +71,15 @@ type logTab struct {
 	container  string // "" = all containers
 	timestamps bool
 	previous   bool
+	json       bool        // JSON lines are shown as "LEVEL message key=value"
+	filterText string      // only the lines matching it are shown
+	filter     *lineFilter // filterText, parsed
 
 	mu       sync.Mutex
 	entries  []logEntry
-	rendered []string // formatted entries
+	rendered []string    // the entries shown, formatted; read it with mu held
+	shownTS  []time.Time // the time of each rendered line
+	dirty    int         // first rendered line moved by an insertion since the last drawing, -1: none
 	gen      int
 	known    map[string]bool               // pods that still exist
 	streams  map[string]context.CancelFunc // "pod/container" → cancel
@@ -95,13 +103,14 @@ func newLogTab(m *Model, ns string, owner *kube.Resource, name string, pods []ku
 	t := &logTab{
 		tabID: m.newID(), ns: ns, owner: owner, name: name, pods: pods,
 		selected: map[string]bool{}, followAll: true,
-		client: m.client, ping: m.ping, v: newViewer(),
+		client: m.client, ping: m.ping, v: newViewer(), dirty: -1,
 	}
 	for _, p := range pods {
 		t.selected[p.Name] = true
 	}
 	t.v.follow = true
-	t.v.wrap = true
+	p := m.state.Logs
+	t.v.wrap, t.timestamps, t.json = !p.NoWrap, p.Timestamps, p.JSON
 	t.start()
 	if owner != nil {
 		t.watchPods(m)
@@ -187,7 +196,7 @@ func (t *logTab) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.mu.Lock()
 	t.cancelAll, t.streamsCtx = cancel, ctx
-	t.entries, t.rendered = nil, nil
+	t.entries, t.rendered, t.shownTS = nil, nil, nil
 	t.gen++
 	t.streams = map[string]context.CancelFunc{}
 	t.known = map[string]bool{}
@@ -223,75 +232,116 @@ func (t *logTab) startPod(ctx context.Context, p kube.PodInfo) {
 	}
 }
 
-// stream follows one container, reconnecting when the stream ends while
-// the pod still exists (container restarts, API timeouts), as stern does.
+// logPos is how far a stream was read: the time of the last line, and how
+// many lines had that same time.
+type logPos struct {
+	last time.Time
+	same int
+}
+
+// stream follows one container for as long as its pod can run it, as stern
+// does: it reconnects when the stream ends (container restarts, API
+// timeouts). A container in CrashLoopBackOff may take five minutes to start.
 func (t *logTab) stream(ctx context.Context, pod, container string, previous bool) {
-	var last time.Time
+	var pos logPos
 	failures := 0
-	first := true
+	note := func(text string, isErr bool) {
+		t.add(logEntry{ts: time.Now(), pod: pod, container: container, text: text, note: true, err: isErr})
+	}
 	for ctx.Err() == nil {
 		opts := kube.LogOptions{Container: container, Follow: !previous, Previous: previous, Timestamps: true}
-		if first {
+		if pos.last.IsZero() {
 			opts.TailLines = logTail
 		} else {
-			opts.Since = last
+			opts.Since = pos.last
 		}
 		rc, err := t.client.Logs(ctx, t.ns, pod, opts)
 		if err == nil {
-			first = false
-			err = t.read(ctx, rc, pod, container, &last, &failures)
+			err = t.read(ctx, rc, pod, container, &pos, &failures)
 			rc.Close()
 		}
 		if ctx.Err() != nil {
 			return
 		}
-		if previous || !t.podExists(pod) {
+		if previous {
 			if err != nil {
-				t.add(logEntry{ts: time.Now(), pod: pod, container: container, text: err.Error(), note: true, err: true})
-			} else if previous {
-				// nothing to add: the previous logs are complete
-			} else {
-				t.add(logEntry{ts: time.Now(), pod: pod, container: container, text: "pod is gone", note: true})
+				note(err.Error(), true)
 			}
 			t.streamEnded()
 			return
 		}
-		failures++
-		if failures == 1 && err != nil {
-			t.add(logEntry{ts: time.Now(), pod: pod, container: container, text: firstLine(err.Error()) + " (retrying)", note: true, err: true})
-		}
-		if failures > maxRetries {
+		switch gone, finished := t.podState(ctx, pod); {
+		case gone:
+			note("pod is gone", false)
 			t.streamEnded()
 			return
+		case finished && err == nil:
+			t.streamEnded() // everything was read
+			return
 		}
-		if !sleepCtx(ctx, reconnectDelay) {
+		failures++
+		if failures == 1 && err != nil {
+			note(kube.FirstLine(err.Error())+" (retrying)", true)
+		}
+		if !kube.Sleep(ctx, min(time.Duration(failures)*reconnectDelay, reconnectMax)) {
 			return
 		}
 	}
 }
 
-func (t *logTab) read(ctx context.Context, rc io.Reader, pod, container string, last *time.Time, failures *int) error {
+// podState tells whether a pod no longer exists, or has finished for good.
+// When the API server does not answer, neither: the stream is retried.
+func (t *logTab) podState(ctx context.Context, pod string) (gone, finished bool) {
+	if t.owner != nil && !t.podExists(pod) {
+		return true, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	infos, err := t.client.PodInfos(ctx, podsResource, t.ns, pod)
+	if err != nil {
+		return apierrors.IsNotFound(err), false
+	}
+	return false, infos[0].Finished
+}
+
+func (t *logTab) read(ctx context.Context, rc io.Reader, pod, container string, pos *logPos, failures *int) error {
 	r := bufio.NewReaderSize(rc, 64*1024)
 	lastPing := time.Now()
+	// After a reconnect the server repeats lines already shown (sinceTime has
+	// the precision of a second): they are skipped up to where the previous
+	// stream ended. Later lines are all shown, even with the same time.
+	seen, repeated := *pos, !pos.last.IsZero()
 	for {
 		line, err := r.ReadString('\n')
 		if line != "" && ctx.Err() == nil {
 			ts, text := splitTimestamp(strings.TrimRight(line, "\r\n"))
-			text = cleanLine(text)
-			switch {
-			case ts.IsZero():
-				ts = *last
-			case !ts.After(*last) && !last.IsZero():
-				// already shown before a reconnect (sinceTime has second
-				// precision)
-				continue
+			if ts.IsZero() {
+				ts = pos.last
 			}
-			*last = ts
-			*failures = 0
-			t.add(logEntry{ts: ts, pod: pod, container: container, text: text})
-			if time.Since(lastPing) > 30*time.Millisecond {
-				t.ping()
-				lastPing = time.Now()
+			skip := false
+			if repeated {
+				switch {
+				case ts.Before(seen.last):
+					skip = true
+				case ts.Equal(seen.last) && seen.same > 0:
+					seen.same--
+					skip = true
+				default:
+					repeated = false
+				}
+			}
+			if !skip {
+				if ts.Equal(pos.last) {
+					pos.same++
+				} else {
+					pos.last, pos.same = ts, 1
+				}
+				*failures = 0
+				t.add(logEntry{ts: ts, pod: pod, container: container, text: cleanLine(text)})
+				if time.Since(lastPing) > 30*time.Millisecond {
+					t.ping()
+					lastPing = time.Now()
+				}
 			}
 		}
 		if err != nil {
@@ -318,15 +368,6 @@ func splitTimestamp(l string) (time.Time, string) {
 	return ts, rest
 }
 
-func sleepCtx(ctx context.Context, d time.Duration) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case <-time.After(d):
-		return true
-	}
-}
-
 func (t *logTab) podExists(pod string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -346,26 +387,39 @@ func (t *logTab) add(e logEntry) {
 	e.text = strings.ReplaceAll(e.text, "\t", "    ")
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	i := sort.Search(len(t.entries), func(i int) bool { return t.entries[i].ts.After(e.ts) })
-	line := t.format(e)
-	if i == len(t.entries) {
-		t.entries = append(t.entries, e)
-		t.rendered = append(t.rendered, line)
-	} else {
-		t.entries = append(t.entries, logEntry{})
-		copy(t.entries[i+1:], t.entries[i:])
-		t.entries[i] = e
-		t.rendered = append(t.rendered, "")
-		copy(t.rendered[i+1:], t.rendered[i:])
-		t.rendered[i] = line
-		t.gen++ // not a plain append: the viewer must re-wrap
+	after := func(ts time.Time) bool { return ts.After(e.ts) }
+	i := sort.Search(len(t.entries), func(i int) bool { return after(t.entries[i].ts) })
+	t.entries = slices.Insert(t.entries, i, e)
+	if t.shows(e) {
+		j := sort.Search(len(t.shownTS), func(j int) bool { return after(t.shownTS[j]) })
+		if j < len(t.rendered) && (t.dirty < 0 || j < t.dirty) {
+			t.dirty = j // not a plain append: the viewer must wrap again from here
+		}
+		t.rendered = slices.Insert(t.rendered, j, t.format(e))
+		t.shownTS = slices.Insert(t.shownTS, j, e.ts)
 	}
 	if len(t.entries) > logMaxLines {
-		drop := logMaxLines / 10
-		t.entries = append([]logEntry(nil), t.entries[drop:]...)
-		t.rendered = append([]string(nil), t.rendered[drop:]...)
-		t.gen++
+		t.entries = append([]logEntry(nil), t.entries[logMaxLines/10:]...)
+		t.reformat()
 	}
+}
+
+// shows reports whether an entry passes the filter; Periscope's own notes
+// always do.
+func (t *logTab) shows(e logEntry) bool {
+	return e.note || e.err || t.filter.match(e.pod+" "+e.container+" "+e.text, nil)
+}
+
+// withView calls fn with the lines to show. The streams add (and move)
+// lines meanwhile, so t.mu is held: fn must not call what locks it.
+func (t *logTab) withView(fn func(lines []string, gen int)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.dirty >= 0 {
+		t.v.invalidateFrom(t.dirty)
+		t.dirty = -1
+	}
+	fn(t.rendered, t.gen)
 }
 
 // layout decides the prefix columns from the streams being shown, and
@@ -406,10 +460,15 @@ func (t *logTab) layout() {
 
 // reformat rebuilds every line (options changed); t.mu must be held.
 func (t *logTab) reformat() {
-	t.rendered = make([]string, len(t.entries))
-	for i, e := range t.entries {
-		t.rendered[i] = t.format(e)
+	t.rendered = make([]string, 0, len(t.entries))
+	t.shownTS = make([]time.Time, 0, len(t.entries))
+	for _, e := range t.entries {
+		if t.shows(e) {
+			t.rendered = append(t.rendered, t.format(e))
+			t.shownTS = append(t.shownTS, e.ts)
+		}
 	}
+	t.dirty = -1
 	t.gen++
 }
 
@@ -437,6 +496,8 @@ func (t *logTab) format(e logEntry) string {
 		b.WriteString(styleErr.Render("⚠ " + e.text))
 	case e.note:
 		b.WriteString(styleDim.Render("— " + e.text + " —"))
+	case t.json:
+		b.WriteString(formatJSONLog(e.text))
 	default:
 		b.WriteString(e.text)
 	}
@@ -468,7 +529,7 @@ func (t *logTab) watchPods(m *Model) {
 	t.stopPods = cancel
 	c, r, ns, name, id, send := m.client, *t.owner, t.ns, t.name, t.tabID, m.send
 	go func() {
-		for sleepCtx(ctx, podRefresh) {
+		for kube.Sleep(ctx, podRefresh) {
 			cctx, ccancel := context.WithTimeout(ctx, 10*time.Second)
 			pods, err := c.PodInfos(cctx, r, ns, name)
 			ccancel()
@@ -565,16 +626,59 @@ func (t *logTab) pickPods(m *Model) tea.Cmd {
 
 func (t *logTab) clear() {
 	t.mu.Lock()
-	t.entries, t.rendered = nil, nil
+	t.entries, t.rendered, t.shownTS = nil, nil, nil
 	t.gen++
 	t.mu.Unlock()
 }
 
-func (t *logTab) setTimestamps(on bool) {
+// setFormat changes how the lines are shown, and remembers it for the next
+// logs opened.
+func (t *logTab) setFormat(m *Model, change func()) {
 	t.mu.Lock()
-	t.timestamps = on
+	change()
 	t.reformat()
 	t.mu.Unlock()
+	t.savePrefs(m)
+}
+
+func (t *logTab) savePrefs(m *Model) {
+	m.state.Logs = logPrefs{NoWrap: !t.v.wrap, Timestamps: t.timestamps, JSON: t.json}
+}
+
+func (t *logTab) toggleTimestamps(m *Model) tea.Cmd {
+	t.setFormat(m, func() { t.timestamps = !t.timestamps })
+	return nil
+}
+
+func (t *logTab) toggleJSON(m *Model) tea.Cmd {
+	t.setFormat(m, func() { t.json = !t.json })
+	return nil
+}
+
+func (t *logTab) toggleWrap(m *Model) tea.Cmd {
+	t.v.wrap, t.v.xoff = !t.v.wrap, 0
+	t.savePrefs(m)
+	return nil
+}
+
+// askFilter asks which lines to show.
+func (t *logTab) askFilter(m *Model) tea.Cmd {
+	m.overlay = newPrompt("Show only the lines with: (words, !word to hide, ~regex; empty shows all)", t.filterText, func(m *Model, v string) tea.Cmd {
+		return t.setFilter(m, strings.TrimSpace(v))
+	})
+	return nil
+}
+
+func (t *logTab) setFilter(m *Model, v string) tea.Cmd {
+	f, err := parseFilter(v, false)
+	if err != nil {
+		return m.errStatus(err)
+	}
+	t.mu.Lock()
+	t.filterText, t.filter = v, f
+	t.reformat()
+	t.mu.Unlock()
+	return nil
 }
 
 func (t *logTab) firstPod() (kube.PodInfo, bool) {
@@ -586,19 +690,28 @@ func (t *logTab) firstPod() (kube.PodInfo, bool) {
 	return kube.PodInfo{}, false
 }
 
-func (t *logTab) snapshot() ([]string, int, int, int) {
+// streamCount returns how many streams were opened, and how many ended for
+// good.
+func (t *logTab) streamCount() (all, ended int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.rendered, t.gen, len(t.streams), t.ended
+	return len(t.streams), t.ended
 }
 
 // ---- tab interface --------------------------------------------------------------
 
 func (t *logTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
-	lines, gen, _, _ := t.snapshot()
 	w, _ := m.contentSize()
+	viewKey := func() (handled bool, cmd tea.Cmd) {
+		wrap := t.v.wrap
+		t.withView(func(lines []string, gen int) { handled, cmd = t.v.key(k, lines, w, gen) })
+		if t.v.wrap != wrap {
+			t.savePrefs(m)
+		}
+		return handled, cmd
+	}
 	if t.v.searching {
-		return t.v.key(k, lines, w, gen)
+		return viewKey()
 	}
 	switch k.String() {
 	case "f":
@@ -608,8 +721,15 @@ func (t *logTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		t.v.follow = true
 		return true, nil
 	case "t":
-		t.setTimestamps(!t.timestamps)
-		return true, nil
+		return true, t.toggleTimestamps(m)
+	case "J":
+		return true, t.toggleJSON(m)
+	case "&":
+		return true, t.askFilter(m)
+	case "esc":
+		if t.v.query == "" && t.filterText != "" {
+			return true, t.setFilter(m, "")
+		}
 	case "v":
 		t.previous = !t.previous
 		t.start()
@@ -625,6 +745,8 @@ func (t *logTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		t.clear()
 		return true, nil
 	case "ctrl+y":
+		var lines []string
+		t.withView(func(l []string, _ int) { lines = slices.Clone(l) })
 		return true, m.copyLines(lines, t.v.query)
 	case "ctrl+s", "S":
 		return true, t.askSave(m)
@@ -634,7 +756,7 @@ func (t *logTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return true, nil
 	}
-	return t.v.key(k, lines, w, gen)
+	return viewKey()
 }
 
 func (t *logTab) hints(m *Model) []string {
@@ -649,11 +771,11 @@ func (t *logTab) hints(m *Model) []string {
 		h = append(h, keyHint("c", "container"))
 	}
 	return append(h, keyHint("f", "follow"), keyHint("t", "timestamps"), keyHint("v", "previous"),
-		keyHint("/", "search"), keyHint("w", "wrap"), keyHint("r", "restart"), keyHint("ctrl+y", "copy"), keyHint("ctrl+s", "save"))
+		keyHint("/", "search"), keyHint("&", "filter"), keyHint("J", "JSON"), keyHint("w", "wrap"), keyHint("r", "restart"), keyHint("ctrl+y", "copy"), keyHint("ctrl+s", "save"))
 }
 
 func (t *logTab) lines(m *Model, w, h int, focused bool) []string {
-	lines, gen, streams, ended := t.snapshot()
+	streams, ended := t.streamCount()
 	t.buttons = nil
 	if t.owner != nil {
 		label := fmt.Sprintf("pods: %d/%d ▾", t.countSelected(), len(t.pods))
@@ -668,46 +790,57 @@ func (t *logTab) lines(m *Model, w, h int, focused bool) []string {
 	}
 	t.buttons = append(t.buttons,
 		button{label: "follow", on: t.v.follow, act: func(m *Model) tea.Cmd { t.v.follow = !t.v.follow; return nil }},
-		button{label: "timestamps", on: t.timestamps, act: func(m *Model) tea.Cmd { t.setTimestamps(!t.timestamps); return nil }},
-		button{label: "previous", on: t.previous, act: func(m *Model) tea.Cmd { t.previous = !t.previous; t.start(); return nil }},
-		button{label: "wrap", on: t.v.wrap, act: func(m *Model) tea.Cmd { t.v.wrap = !t.v.wrap; t.v.xoff = 0; return nil }},
+		button{label: "wrap", on: t.v.wrap, act: t.toggleWrap},
 		button{label: "/ " + orDefault(t.v.query, "search"), on: t.v.query != "", act: func(m *Model) tea.Cmd {
 			t.v.searching = true
 			return t.v.search.Focus()
 		}},
-		button{label: "clear", act: func(m *Model) tea.Cmd { t.clear(); return nil }},
+		button{label: "& " + orDefault(t.filterText, "filter"), on: t.filterText != "", act: t.askFilter},
+		button{label: "JSON", on: t.json, act: t.toggleJSON},
+		button{label: "timestamps", on: t.timestamps, act: t.toggleTimestamps},
+		button{label: "previous", on: t.previous, act: func(m *Model) tea.Cmd { t.previous = !t.previous; t.start(); return nil }},
 		button{label: "save…", act: func(m *Model) tea.Cmd { return t.askSave(m) }},
+		button{label: "clear", act: func(m *Model) tea.Cmd { t.clear(); return nil }},
 	)
+	var state string
+	switch {
+	case streams == 0:
+		state = styleWarn.Render("no pods selected")
+	case ended >= streams && t.previous:
+		state = styleDim.Render("previous containers")
+	case ended >= streams:
+		state = styleDim.Render("streams ended · r to restart")
+	case streams > 1:
+		state = styleOK.Render(fmt.Sprintf("● streaming %d", streams-ended))
+	default:
+		state = styleOK.Render("● streaming")
+	}
 	var bar string
 	if t.v.searching {
 		t.v.search.Width = max(min(w/2, 40), 10)
 		bar = t.v.search.View()
 		t.btnSpans = nil
 	} else {
+		t.buttons = fitButtons(t.buttons, w-ansi.StringWidth(state)-2)
 		bar, t.btnSpans = renderButtons(t.buttons, 0)
 	}
-	switch {
-	case streams == 0:
-		bar += "  " + styleWarn.Render("no pods selected")
-	case ended >= streams && t.previous:
-		bar += "  " + styleDim.Render("previous containers")
-	case ended >= streams:
-		bar += "  " + styleDim.Render("streams ended · r to restart")
-	case streams > 1:
-		bar += "  " + styleOK.Render(fmt.Sprintf("● streaming %d", streams-ended))
-	default:
-		bar += "  " + styleOK.Render("● streaming")
-	}
+	bar += "  " + state
 	out := []string{fit(bar, w)}
-	if len(lines) == 0 {
-		if streams > 0 && ended < streams {
+	t.withView(func(lines []string, gen int) {
+		if len(lines) > 0 {
+			out = append(out, t.v.render(lines, w, h-1, gen, nil)...)
+		}
+	})
+	if len(out) == 1 {
+		if t.filterText != "" && t.count() > 0 {
+			out = append(out, styleDim.Render(" no line matches the filter"))
+		} else if streams > 0 && ended < streams {
 			out = append(out, styleDim.Render(" waiting for logs…"))
 		} else {
 			out = append(out, styleDim.Render(" no logs"))
 		}
-		return out
 	}
-	return append(out, t.v.render(lines, w, h-1, gen, nil)...)
+	return out
 }
 
 func (t *logTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {

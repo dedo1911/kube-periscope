@@ -161,6 +161,7 @@ func fakeClient(readOnly bool) *Client {
 		"metadata": map[string]any{"name": "web", "namespace": "default"},
 		"spec": map[string]any{"replicas": int64(2), "template": map[string]any{
 			"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+			"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "web:1"}}},
 		}},
 	}}
 	gvrs := map[schema.GroupVersionResource]string{deployRes.GVR(): "DeploymentList"}
@@ -175,7 +176,7 @@ func TestReadOnlyRefusesWrites(t *testing.T) {
 		"delete":  c.Delete(ctx, deployRes, "default", "web"),
 		"scale":   c.Scale(ctx, deployRes, "default", "web", 3),
 		"restart": c.Restart(ctx, deployRes, "default", "web"),
-		"apply":   c.ApplyYAML(ctx, deployRes, "default", "metadata: {name: web}"),
+		"apply":   second(c.SaveYAML(ctx, deployRes, "default", "metadata: {name: web}", false, false)),
 		"cordon":  c.SetUnschedulable(ctx, "node1", true),
 		"exec":    c.Exec(ctx, "default", "web", "", nil, nil, nil, nil),
 	}
@@ -199,14 +200,14 @@ func TestWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	edited := replaceOnce(y, "spec:\n", "spec:\n  paused: true\n")
-	if err := c.ApplyYAML(ctx, deployRes, "default", edited); err != nil {
+	if _, err := c.SaveYAML(ctx, deployRes, "default", edited, false, false); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	obj, _ := c.Get(ctx, deployRes, "default", "web")
 	if p, _, _ := unstructured.NestedBool(obj.Object, "spec", "paused"); !p {
 		t.Errorf("edit not applied: %v", obj.Object["spec"])
 	}
-	if err := c.ApplyYAML(ctx, deployRes, "default", "not: [valid"); err == nil {
+	if _, err := c.SaveYAML(ctx, deployRes, "default", "not: [valid", false, false); err == nil {
 		t.Error("invalid YAML should fail")
 	}
 
@@ -226,6 +227,8 @@ func TestWrites(t *testing.T) {
 		t.Error("object still exists after delete")
 	}
 }
+
+func second[T any](_ T, err error) error { return err }
 
 func replaceOnce(s, old, new string) string {
 	for i := 0; i+len(old) <= len(s); i++ {

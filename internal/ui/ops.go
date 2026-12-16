@@ -23,7 +23,7 @@ func (m *Model) drainNode(r kube.Resource, row kube.Row) tea.Cmd {
 		if err != nil {
 			return statusMsg{err.Error(), true}
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			m.overlay = newConfirm(drainMessage(node, plan), drainYes(plan), func(m *Model) tea.Cmd {
 				o := kube.DrainOptions{}
 				if len(plan.Problems) > 0 {
@@ -122,7 +122,7 @@ func (m *Model) rolloutHistory(r kube.Resource, row kube.Row) tea.Cmd {
 		if len(revs) == 0 {
 			return statusMsg{"no rollout history for " + objName(r, row), true}
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd { return m.pickRevision(r, row, revs) }}
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd { return m.pickRevision(r, row, revs) }}
 	}
 }
 
@@ -154,21 +154,19 @@ func (m *Model) pickRevision(r kube.Resource, row kube.Row, revs []kube.Revision
 			cur = items[i]
 		}
 	}
-	title := "Rollout history of " + objName(r, row)
-	if !m.client.ReadOnly {
-		title += " · enter rolls back"
+	var current kube.Revision
+	for _, rv := range revs {
+		if rv.Current {
+			current = rv
+		}
 	}
-	m.overlay = newPicker(title, items, cur, false, func(m *Model, v string) tea.Cmd {
+	m.overlay = newPicker("Rollout history of "+objName(r, row)+" · enter compares with the current one", items, cur, false, func(m *Model, v string) tea.Cmd {
 		rv := byLabel[v]
 		if rv.Current {
 			return m.setStatus(fmt.Sprintf("revision %d is the current one", rv.Number), false)
 		}
-		if m.client.ReadOnly {
-			return m.setStatus("roll back: "+kube.ErrReadOnly.Error(), true)
-		}
 		c := m.client
-		m.overlay = newConfirm(fmt.Sprintf("Roll %s back to revision %d?\nIts pod template becomes the current one: %s",
-			objName(r, row), rv.Number, strings.Join(rv.Images, ", ")), "Roll back", func(m *Model) tea.Cmd {
+		rollback := func(m *Model) tea.Cmd {
 			return func() tea.Msg {
 				ctx, cancel := contextTimeout(15 * time.Second)
 				defer cancel()
@@ -177,10 +175,21 @@ func (m *Model) pickRevision(r kube.Resource, row kube.Row, revs []kube.Revision
 				}
 				return statusMsg{fmt.Sprintf("%s rolled back to revision %d", objName(r, row), rv.Number), false}
 			}
-		})
+		}
+		d := unifiedDiff(current.Template, rv.Template, 3)
+		if c.ReadOnly || m.revisionDenied(r, row) != "" {
+			m.overlay = newDiffView(fmt.Sprintf("From the current pod template to revision %d", rv.Number), d, nil)
+			return nil
+		}
+		m.overlay = newDiffView(fmt.Sprintf("Roll %s back to revision %d?", objName(r, row), rv.Number), d, rollback)
 		return nil
 	})
 	return nil
+}
+
+// revisionDenied explains why a rollback may not be done.
+func (m *Model) revisionDenied(r kube.Resource, row kube.Row) string {
+	return m.denied(action{write: true, need: []kube.Access{kube.AccessFor("patch", r, "", row.Namespace)}})
 }
 
 // ---- debug containers and node shells ------------------------------------------------------
@@ -206,7 +215,7 @@ func (m *Model) debugPod(r kube.Resource, row kube.Row) tea.Cmd {
 				if err := c.WaitContainerRunning(ctx, ns, pod, name, 90*time.Second); err != nil {
 					return statusMsg{"debug: " + err.Error(), true}
 				}
-				return cmdMsg{fn: func(m *Model) tea.Cmd {
+				return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 					if m.client != c {
 						return nil
 					}
@@ -241,7 +250,7 @@ func (m *Model) nodeShell(r kube.Resource, row kube.Row) tea.Cmd {
 				go cleanup()
 				return statusMsg{"node shell: " + err.Error(), true}
 			}
-			return cmdMsg{fn: func(m *Model) tea.Cmd {
+			return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 				if m.client != c {
 					go cleanup()
 					return nil
@@ -364,6 +373,15 @@ func (t *outputTab) title() string            { return t.name }
 func (t *outputTab) boxTitle(m *Model) string { return t.box }
 func (t *outputTab) close()                   { t.cancel() }
 func (t *outputTab) modeName() string         { return t.mode }
+
+func (t *outputTab) closeWarning() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.done {
+		return ""
+	}
+	return t.name + ", still running"
+}
 
 func (t *outputTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	lines, gen := t.snapshot()

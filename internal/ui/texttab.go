@@ -67,12 +67,14 @@ func (m *Model) openCustomText(title, mode string, loader func(ctx context.Conte
 		}
 	}
 	t := &textTab{tabID: m.newID(), loader: loader, customTitle: title, customMode: mode, v: newViewer()}
+	t.v.wrap = m.state.TextWrap
 	m.addTab(t)
 	return t.load(m)
 }
 
 func newTextTab(m *Model, kind textKind, r kube.Resource, ns, name string) (*textTab, tea.Cmd) {
 	t := &textTab{tabID: m.newID(), kind: kind, res: r, ns: ns, name: name, v: newViewer()}
+	t.v.wrap = m.state.TextWrap
 	return t, t.load(m)
 }
 
@@ -146,7 +148,11 @@ func (t *textTab) row() kube.Row { return kube.Row{Name: t.name, Namespace: t.ns
 
 func (t *textTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	w, _ := m.contentSize()
+	wrap := t.v.wrap
 	if handled, cmd := t.v.key(k, t.text, w, t.gen); handled {
+		if t.v.wrap != wrap {
+			m.state.TextWrap = t.v.wrap
+		}
 		return true, cmd
 	}
 	switch k.String() {
@@ -201,7 +207,7 @@ func (t *textTab) hints(m *Model) []string {
 func (t *textTab) lines(m *Model, w, h int, focused bool) []string {
 	t.buttons = []button{
 		{label: "↻ reload", act: func(m *Model) tea.Cmd { return t.load(m) }},
-		{label: "wrap", on: t.v.wrap, act: func(m *Model) tea.Cmd { t.v.wrap = !t.v.wrap; t.v.xoff = 0; return nil }},
+		{label: "wrap", on: t.v.wrap, act: func(m *Model) tea.Cmd { t.v.wrap = !t.v.wrap; t.v.xoff = 0; m.state.TextWrap = t.v.wrap; return nil }},
 		{label: "/ " + orDefault(t.v.query, "search"), on: t.v.query != "", act: func(m *Model) tea.Cmd {
 			t.v.searching = true
 			return t.v.search.Focus()
@@ -239,7 +245,7 @@ func (t *textTab) lines(m *Model, w, h int, focused bool) []string {
 	case t.loading:
 		bar += "  " + styleDim.Render("loading…")
 	case t.err != nil:
-		bar += "  " + styleErr.Render("⚠ "+firstLine(t.err.Error()))
+		bar += "  " + styleErr.Render("⚠ "+kube.FirstLine(t.err.Error()))
 	}
 	out := []string{fit(bar, w)}
 	if t.text == nil {

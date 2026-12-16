@@ -29,10 +29,21 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   port-forwards. The context and namespace are switched from the top bar.
 - **Live lists** of any resource, built-in or custom: the same columns as
   `kubectl get` (server-side tables, so CRDs show their own printer columns),
-  updated through watches. Sort by any column, filter, wide mode, rows colored
+  updated row by row through watches, also in large clusters; lists you may
+  not watch are read again every few seconds. Sort by any column, filter
+  (words, `!word`, `~regex`, `l:app=web` for labels), wide mode, rows colored
   by status, CPU and memory from metrics-server for pods and nodes. In the
   pod list READY is a square per container: green running, red failed, gray
   terminated, yellow starting or not ready.
+- **Several objects at once**: mark rows with `space` (`ctrl+a`: all the rows
+  shown), then delete, restart, scale, cordon or uncordon them together. The
+  confirmation lists them, and a tab shows how each one went.
+- **Files** (`F` on a pod, a workload or a persistent volume claim): browse the
+  files of a container, view them, download and upload files and directories,
+  create directories and delete. A claim is read through a running container
+  that mounts it, or through a helper pod (busybox) deleted when the tab is
+  closed. It uses the tools of the image (`sh`, `find`, `stat`, `tar`), so a
+  distroless container cannot be browsed.
 - **Custom resources**: every CRD is discovered and listed under its API
   group; `ctrl+r` picks up CRDs installed while Periscope is running.
 - **Describe** (kubectl's own describers) and **YAML** views, with search,
@@ -42,7 +53,9 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   in time order, each line prefixed with its (colored) pod. Pick any subset of
   pods; while "all pods" is selected, new pods (a rollout, a scale-up) join
   automatically, and streams reconnect after container restarts. Follow,
-  timestamps, previous containers, container filter and search.
+  timestamps, previous containers, container filter and search; `&` shows
+  only the lines matching a filter and `J` makes JSON lines readable. Wrap,
+  timestamps and JSON stay as you last set them.
 - **Shell** into containers in a tab (a real terminal emulator: colors,
   full-screen programs, mouse, 10,000 lines of scrollback), without needing
   `kubectl`.
@@ -51,7 +64,8 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   main container, and a shell opens in it; useful for distroless images.
 - **Shell on a node** (`s` on a node): a privileged pod with the host's PID,
   network and IPC namespaces is started on the node and `nsenter` gives a
-  root shell; the pod is deleted when the tab is closed.
+  root shell; the pod is deleted when the tab is closed, and ends by itself
+  after 8 hours if Periscope could not delete it.
 - **Built-in YAML editor** with vim keys (normal, insert, visual and line
   visual modes, counts, operators and text objects, registers, undo/redo,
   `.`, search, auto-indent) for viewing (`y`), editing (`e`) and creating
@@ -63,7 +77,8 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   red. `:w` applies with strict server-side validation, `:check` is a dry
   run; errors show below the text. Before applying, `:w` shows the diff
   between the live object and what the server would store (a server-side
-  dry run) and asks; `:diff` only shows it, `:w!` applies at once.
+  dry run) and asks; `:diff` only shows it, `:w!` applies at once. Closing the
+  tab, switching context or quitting with unsaved changes asks first.
   With `editorKeys: micro` the editor has no modes and takes the keys of
   [micro](https://micro-editor.github.io): typing inserts, shift with the
   arrows selects, `ctrl+s` applies (with the same diff), `ctrl+q` closes,
@@ -71,7 +86,8 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   clipboard, `ctrl+z`/`ctrl+y` undo and redo, `ctrl+f` finds, `ctrl+e`
   runs a command (`check`, `diff`, `e!`...) and `f1` explains the field.
   `:set keys=micro` (or `set keys=vim`) switches for the session.
-  `E` still opens `$KUBE_EDITOR`/`$EDITOR`.
+  `E` opens `$KUBE_EDITOR`/`$EDITOR` instead, with the same validation and
+  diff before applying.
 - **Scale**, rollout **restart**, **delete**, **cordon/uncordon**, all
   behind a confirmation.
 - **Drain** a node (`D`): it is cordoned and its pods are evicted through the
@@ -80,8 +96,10 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   be evicted and what blocks a normal drain (pods without a controller,
   emptyDir data); progress is shown live in a tab.
 - **Rollout history and undo** (`h`) for deployments, statefulsets and
-  daemonsets: revisions with their images and change cause; pick one to roll
-  back to it.
+  daemonsets: revisions with their images and change cause; pick one to see
+  what changes in the pod template, then roll back to it.
+- **Change an image** (`i`) of a deployment, statefulset, daemonset or cron job
+  without editing its YAML.
 - **CronJobs**: run now (`t`, creates a job from the template), suspend and
   resume (`S`/`U`).
 - **Secrets decoded** (`D` on a secret): the data decoded from base64,
@@ -115,6 +133,11 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
     (through the `helm` CLI, with a warning for Flux-managed releases).
   - **Flux**: readiness of every Flux object, what is not ready or
     suspended; reconcile, suspend and resume on any Flux object.
+  - **Argo CD**: applications by sync and health, what needs attention and why,
+    the resources of an application; sync (also with prune, or as a dry run),
+    refresh and hard refresh, without logging in to Argo CD. The differences
+    with the source need the `argocd` CLI; without it, the resources out of
+    sync are listed.
   - **cert-manager**: certificates by expiry, issuer health.
   - **External Secrets**: what is not synced, store health, force sync.
   - **LINSTOR** (Piraeus): nodes, storage pool usage, DRBD replicas by
@@ -161,7 +184,14 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   - **OpenCost**: cost by namespace, controller, pod or node over 1, 7 or
     30 days.
 - **Port-forwards** to pods, services and workloads, listed in their own tab
-  (open in the browser, stop).
+  (open in the browser, stop). They connect again by themselves, on the same
+  local port, when the pod is replaced, and are opened again the next time
+  you connect to that context, until you stop them.
+- **Automatic refresh** of the overview, dashboards, charts, Helm releases and
+  top views: the *auto* button (or `i`) sets how often, or turns it off, and
+  the choice is kept.
+- **Your own commands** on objects, from the configuration; see
+  [Custom commands](#custom-commands).
 - **Mouse support**: click in the sidebar to open, click/double click/right
   click rows (actions menu), click column headers to sort, click and middle
   click tabs, click the toolbar buttons and the context/namespace selectors,
@@ -171,8 +201,8 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   ...): before connecting, Periscope hands the terminal to the plugin, so
   a browser login or a prompt works; then the TUI comes back.
 - **Session restore**: the last context, and for each context its namespace
-  and open tabs (lists, dashboards, top views), plus the sort order of each
-  kind of list, are kept in `~/.config/kscope/state.json`
+  and open tabs (lists, dashboards, top views), its port-forwards, plus the sort order and
+  width of each kind of list and how the logs are shown, are kept in `~/.config/kscope/state.json`
   (`$XDG_CONFIG_HOME/kscope` when set, `%AppData%\kscope` on Windows;
   `KSCOPE_STATE` sets another path).
   `--context`, `-n` and `-A` win over it; `--no-state` ignores it.
@@ -302,16 +332,20 @@ Press `?` inside Periscope for the full list.
 | Sidebar | `↑↓` move · `←→` collapse/expand · `enter` open · `o` open in a new tab · `/` filter |
 | Overview & extensions | sidebar *Cluster* → Overview, Top Nodes, Top Pods · sidebar *Extensions* · `:` lists them too |
 | Metrics | `M` on a pod, workload or node · `-`/`+` time range · `T` on a node: its top pods |
-| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `v` events · `r` related objects · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
+| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `i` change image · `F` files · `v` events · `r` related objects · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
+| Marked rows | `space` mark · `ctrl+a` all · `ctrl+d` delete · `R` restart · `S` scale · `C`/`U` cordon/uncordon · `a` menu · `esc` unmark |
+| Files | `enter` open · `backspace` up · `d` download · `u` upload · `+` new directory · `ctrl+d` delete · `ctrl+y` copy the path · `r` refresh |
 | Nodes | `C`/`U` cordon/uncordon · `D` drain · `s` root shell on the node · `T` top pods |
 | CronJobs, Secrets | cronjob: `t` run now · `S`/`U` suspend/resume · secret: `D` decoded data (`s` shows/hides the values) |
 | Kyverno | `K` on any object: its policy results · `F` on a policy: Audit ⇄ Enforce |
 | Flux, ESO, KEDA objects | `R` reconcile / force sync · `S` suspend / pause · `U` resume |
+| Argo CD applications | `enter` open · `R` sync · `u` refresh · `U` hard refresh · `=` differences |
+| Dashboards, charts, top | `r` refresh now · `i` interval of the automatic refresh |
 | Helm releases | `enter` summary · `v` values · `y` manifest · `h` history · `R` rollback · `ctrl+d` uninstall |
 | Editor (YAML, edit, new) | vim keys · `K` explain the field · `ctrl+space` complete · `:w` show the diff and apply · `:w!` apply · `:diff` diff only · `:check` dry run · `"+y` yank to the clipboard · `:clip` copy the last yank · `:q`/`:q!` close · `:e!` reload · `:edit` edit a view · `ctrl+g` then a Periscope key |
 | Editor with micro keys | `shift`+arrows select · `ctrl+a` select all · `ctrl+s` show the diff and apply · `ctrl+q` close (twice: discard) · `ctrl+c`/`ctrl+x`/`ctrl+v` copy, cut, paste (the line without a selection) · `ctrl+z`/`ctrl+y` undo, redo · `ctrl+k` cut the line · `ctrl+d` duplicate · `alt+↑↓` move the lines · `ctrl+←→` words · `ctrl+f` find · `ctrl+n`/`ctrl+p` next/previous match · `ctrl+e` command (`check`, `diff`, `w!`, `e!`, `edit`) · `ctrl+l` go to line · `f1` explain · `ctrl+space` complete · `ctrl+g` then a Periscope key |
 | Describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways · `ctrl+y` copy (the matching lines while searching) |
-| Logs | `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams · `ctrl+s` save to a file |
+| Logs | `&` filter the lines · `J` readable JSON · `p` pick pods (workloads) · `c` container · `f` follow · `t` timestamps · `v` previous containers · `r` restart streams · `ctrl+s` save to a file |
 | Related objects | `enter` open · `r` the relations of the selected object · `a` actions · `R` reload |
 | Plugins | `enter` info · `I` install · `U` upgrade · `u` upgrade all · `ctrl+d` uninstall · `i` show the krew index · `R` krew update · `ctrl+y` copy the command |
 | Contexts (kubeconfig) | `enter` switch to it · `u` make current · `s` default namespace · `R` rename · `D` duplicate · `E` edit the file in `$EDITOR` · `ctrl+d` delete · `X` export · `i` import · `I` import over SSH · `C` clean up · `y` view (redacted) · with kubectl-bastion: `b` bastion hops · `T`/`t` open/close the tunnel · `B` remove the bastion |
@@ -343,7 +377,30 @@ nodeShellImage: busybox:1.37    # node shells (needs nsenter)
 nodeShellNamespace: default     # where node shell pods are started
 confirmApply: true              # :w shows the diff and asks before applying
 editorKeys: micro               # vim (default) or micro: an editor without modes
+filesImage: busybox:1.37        # helper pods that read a persistent volume claim
 ```
+
+### Custom commands
+
+```yaml
+commands:
+  - name: Stern
+    key: ctrl+t                 # optional: without it, only in the actions menu
+    resources: [pods, deploy]   # plural, kind, short name or ID; none: every resource
+    command: stern -n "$NAMESPACE" "$NAME" --context "$CONTEXT"
+  - name: Image digests
+    resources: [pods]
+    command: kubectl --context "$CONTEXT" -n "$NAMESPACE" get pod "$NAME" -o jsonpath='{..imageID}'
+    output: tab                 # show the output in a tab (default: terminal)
+    readOnly: true              # it changes nothing: allowed with --read-only
+    confirm: false              # true asks before running it
+```
+
+A command runs with `sh -c` (PowerShell on Windows, where the variables are
+`$env:NAME`...) on your machine and gets the object in the environment:
+`NAME`, `NAMESPACE`, `CONTEXT`, `KIND`, `RESOURCE`, `GROUP`, `VERSION`,
+`OBJECT_UID`. Quote the variables, as in any shell script. Its key wins over
+the built-in action with the same key.
 
 Global commands: `quit`, `help`, `focus`, `toggle-sidebar`, `prev-tab`,
 `next-tab`, `close-tab`, `goto`, `context`, `namespace`, `all-namespaces`,
@@ -352,7 +409,8 @@ Actions on objects: `describe`, `yaml`, `edit`, `edit-external`, `duplicate`,
 `delete`, `logs`, `shell`, `debug`, `port-forward`, `metrics`, `top-pods`,
 `events`, `related`, `copy`, `scale`, `restart`, `history`, `cordon`,
 `uncordon`, `drain`, `node-shell`, `trigger`, `suspend`, `resume`,
-`reconcile`, `sync`, `backup`, `decode`, `vm-start`, `vm-stop`,
+`reconcile`, `sync`, `backup`, `decode`, `files`, `set-image`,
+`argo-sync`, `argo-refresh`, `argo-hard-refresh`, `argo-diff`, `vm-start`, `vm-stop`,
 `vm-restart`; in the contexts view: `switch-context`, `use-context`,
 `context-namespace`, `rename-context`, `export-context`, `delete-context`,
 `bastion-add`, `bastion-connect`, `bastion-stop`, `bastion-remove`;
@@ -368,3 +426,17 @@ go test ./...
 
 Releases are built by GoReleaser when a `v*` tag is pushed; the Homebrew cask
 in `Casks/` is updated by the release job.
+
+## License
+
+Copyright (C) 2026 Dario Emerson and the Periscope contributors.
+
+Periscope is free software under the [GNU Affero General Public License
+v3](LICENSE), with the additional terms in [NOTICE](NOTICE). In short: you may
+use, change and redistribute it, also commercially. If you distribute it, or
+let others use a modified version over a network, you must give them its source
+code under the same license, and the attribution to Periscope must stay. The
+license texts are what counts, not this summary.
+
+Contributions are accepted under the same license. The licenses of the
+libraries it includes are in `THIRD_PARTY_NOTICES`, in every release archive.

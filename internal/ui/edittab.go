@@ -118,6 +118,16 @@ func (t *editTab) boxTitle(m *Model) string {
 
 func (t *editTab) close() {}
 
+func (t *editTab) closeWarning() string {
+	if !t.modified() {
+		return ""
+	}
+	if t.create {
+		return "the new " + t.res.Kind + ", not created yet"
+	}
+	return "unsaved changes to " + strings.ToLower(t.res.Kind) + "/" + t.name
+}
+
 func (t *editTab) modified() bool {
 	return t.ed != nil && !t.loading && t.ed.Text() != t.original
 }

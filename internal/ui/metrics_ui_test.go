@@ -90,7 +90,7 @@ func TestDashboardNavigation(t *testing.T) {
 	d := &dashTab{tabID: m.newID(), dashKey: "x", name: "X", cursor: -1}
 	m.addTab(d)
 	hit := 0
-	d.apply(dashMsg{sections: []dashSection{
+	d.apply(m, dashMsg{sections: []dashSection{
 		{title: "A", lines: []dashLine{{text: "plain"}, {text: "one", act: func(*Model) tea.Cmd { hit = 1; return nil }}}},
 		{title: "B", lines: []dashLine{{text: "two", act: func(*Model) tea.Cmd { hit = 2; return nil }}}},
 	}})

@@ -39,6 +39,8 @@ func defaultActionLabel(r kube.Resource) string {
 		return "use namespace"
 	case r.Is("apiextensions.k8s.io", "customresourcedefinitions"):
 		return "show resources"
+	case isArgoApp(r), isFiles(r):
+		return "open"
 	}
 	return "describe"
 }
@@ -60,12 +62,18 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if isPlugins(r) {
 		return m.keys.apply(pluginActions(m, row))
 	}
+	if isFiles(r) {
+		return m.keys.apply(fileActions(m, row))
+	}
 	ns := row.Namespace
 	need := func(verb string, res kube.Resource, sub string) []kube.Access {
 		return []kube.Access{kube.AccessFor(verb, res, sub, ns)}
 	}
 	patch := need("patch", r, "")
-	var as []action
+	as := m.customActions(r) // first: their keys win
+	if isArgoApp(r) {
+		as = append(as, argoActions(patch)...)
+	}
 	if r.Is("", "namespaces") {
 		as = append(as, action{id: "use-namespace", keys: []string{"enter"}, label: "Use namespace", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 			return m.setNamespace(row.Name)
@@ -115,6 +123,13 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	}
 	if r.Is("", "pods") || r.Is("", "services") || workloadsWithPods[r.ID()] && !r.Is("batch", "jobs") {
 		as = append(as, action{id: "port-forward", keys: []string{"f"}, label: "Port forward…", need: need("create", podsResource, "portforward"), run: (*Model).portForward})
+	}
+	files := need("create", podsResource, "exec")
+	if r.Is("", "pods") || workloadsWithPods[r.ID()] && !r.Is("", "services") {
+		as = append(as, action{id: "files", keys: []string{"F"}, label: "Files", need: files, run: (*Model).podFiles})
+	}
+	if r.Is("", "persistentvolumeclaims") {
+		as = append(as, action{id: "files", keys: []string{"F"}, label: "Files", hint: true, need: files, run: (*Model).claimFiles})
 	}
 	if r.Is("batch", "cronjobs") {
 		as = append(as,
@@ -180,8 +195,11 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if r.Restartable() {
 		as = append(as, action{id: "restart", keys: []string{"R"}, label: "Restart (rollout)", write: true, need: patch, run: (*Model).restart})
 	}
+	if r.HasImages() {
+		as = append(as, action{id: "set-image", keys: []string{"i"}, label: "Change image…", write: true, need: patch, run: (*Model).changeImage})
+	}
 	if r.Rollbackable() {
-		as = append(as, action{id: "history", keys: []string{"h"}, label: "Rollout history / undo…", need: patch, run: (*Model).rolloutHistory})
+		as = append(as, action{id: "history", keys: []string{"h"}, label: "Rollout history / undo…", run: (*Model).rolloutHistory})
 	}
 	if r.Is("", "nodes") {
 		as = append(as,
@@ -351,12 +369,12 @@ func (m *Model) withPod(r kube.Resource, row kube.Row, fn func(m *Model, pod str
 			if err != nil {
 				return statusMsg{err.Error(), true}
 			}
-			return cmdMsg{fn: func(m *Model) tea.Cmd { return fn(m, pod, cs) }}
+			return cmdMsg{on: c, fn: func(m *Model) tea.Cmd { return fn(m, pod, cs) }}
 		}
 		if len(pods) == 1 {
 			return open(pods[0])
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			m.overlay = newPicker("Pod", pods, pods[0], false, func(m *Model, pod string) tea.Cmd {
 				return func() tea.Msg { return open(pod) }
 			})
@@ -395,7 +413,7 @@ func (m *Model) openLogs(r kube.Resource, row kube.Row) tea.Cmd {
 		if err != nil {
 			return statusMsg{err.Error(), true}
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			var owner *kube.Resource
 			var cmd tea.Cmd
 			if !r.Is("", "pods") {
@@ -469,7 +487,7 @@ func (m *Model) edit(r kube.Resource, row kube.Row) tea.Cmd {
 		if err != nil {
 			return statusMsg{err.Error(), true}
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd { return m.startEditor(r, row.Namespace, row.Name, y, y, "") }}
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd { return m.startEditor(r, row.Namespace, row.Name, y, y, "") }}
 	}
 }
 
@@ -540,18 +558,50 @@ func (m *Model) editDone(msg editDoneMsg) tea.Cmd {
 	case strings.TrimSpace(edited) == strings.TrimSpace(msg.original):
 		return m.setStatus("edit cancelled: no changes", false)
 	}
-	c := m.client
-	return func() tea.Msg {
-		ctx, cancel := contextTimeout(30 * time.Second)
-		defer cancel()
-		err := c.ApplyYAML(ctx, msg.res, msg.ns, edited)
-		if err == nil {
-			return statusMsg{fmt.Sprintf("%s/%s updated", strings.ToLower(msg.res.Kind), msg.name), false}
-		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+	return m.reviewEdit(msg, edited)
+}
+
+// reviewEdit checks an edit made in the external editor like :w does: the
+// server validates it strictly and, with confirmApply, the differences with
+// the live object are shown before it is applied.
+func (m *Model) reviewEdit(msg editDoneMsg, edited string) tea.Cmd {
+	c, review := m.client, m.cfg.confirmApply()
+	again := func(err error) tea.Msg {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			m.overlay = newConfirm("Apply failed: "+err.Error()+"\nEdit again?", "Edit again", func(m *Model) tea.Cmd {
 				return m.startEditor(msg.res, msg.ns, msg.name, edited, msg.original, err.Error())
 			})
+			return nil
+		}}
+	}
+	apply := func() tea.Msg {
+		ctx, cancel := contextTimeout(30 * time.Second)
+		defer cancel()
+		if _, err := c.SaveYAML(ctx, msg.res, msg.ns, edited, false, false); err != nil {
+			return again(err)
+		}
+		return statusMsg{fmt.Sprintf("%s/%s updated", strings.ToLower(msg.res.Kind), msg.name), false}
+	}
+	if !review {
+		return apply
+	}
+	return func() tea.Msg {
+		ctx, cancel := contextTimeout(30 * time.Second)
+		defer cancel()
+		live, err := c.Get(ctx, msg.res, msg.ns, msg.name)
+		if err != nil {
+			return again(err)
+		}
+		result, err := c.SaveYAML(ctx, msg.res, msg.ns, edited, false, true)
+		if err != nil {
+			return again(err)
+		}
+		d := unifiedDiff(comparableYAML(live), comparableYAML(result), 3)
+		if len(d) == 0 {
+			return statusMsg{"no differences with the live object", false}
+		}
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
+			m.overlay = newDiffView("Apply these changes to "+strings.ToLower(msg.res.Kind)+"/"+msg.name+"?", d, func(m *Model) tea.Cmd { return apply })
 			return nil
 		}}
 	}
@@ -576,7 +626,7 @@ func (m *Model) scale(r kube.Resource, row kube.Row) tea.Cmd {
 		if err != nil {
 			return statusMsg{err.Error(), true}
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			m.overlay = newPrompt("Scale "+objName(r, row)+" to replicas:", strconv.FormatInt(cur, 10), func(m *Model, v string) tea.Cmd {
 				n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 				if err != nil || n < 0 {
@@ -684,44 +734,15 @@ func (m *Model) portForward(r kube.Resource, row kube.Row) tea.Cmd {
 			}
 			title += " · ports " + strings.Join(ps, ", ")
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			m.overlay = newPrompt(title, def, func(m *Model, v string) tea.Cmd {
 				local, remote, err := kube.ParsePorts(v)
 				if err != nil {
 					return m.errStatus(err)
 				}
-				return m.startForward(r, ns, row.Name, pod, target, local, remote)
+				return m.addForward(&forward{res: r, ns: ns, name: row.Name, local: local, remote: remote})
 			})
 			return nil
-		}}
-	}
-}
-
-func (m *Model) startForward(r kube.Resource, ns, name, pod, target string, local, remote int) tea.Cmd {
-	c, send := m.client, m.send
-	return func() tea.Msg {
-		podPort := remote
-		if r.Is("", "services") {
-			ctx, cancel := contextTimeout(15 * time.Second)
-			p, err := c.ResolvePort(ctx, ns, name, pod, remote)
-			cancel()
-			if err != nil {
-				return statusMsg{err.Error(), true}
-			}
-			podPort = p
-		}
-		f, err := c.PortForward(ns, pod, target, local, podPort, func(f *kube.Forward) {
-			send(pfEndedMsg{f: f})
-		})
-		if err != nil {
-			return statusMsg{"port-forward: " + err.Error(), true}
-		}
-		f.RemotePort = remote
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
-			m.nextPF++
-			f.ID = m.nextPF
-			m.forwards = append(m.forwards, f)
-			return m.setStatus("forwarding "+f.String()+" · P lists port-forwards", false)
 		}}
 	}
 }

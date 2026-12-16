@@ -35,13 +35,16 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case statusMsg:
 		return m, m.setStatus(msg.text, msg.err)
 	case cmdMsg:
+		if msg.on != nil && msg.on != m.client {
+			return m, nil
+		}
 		return m, msg.fn(m)
 	case authDoneMsg:
-		if msg.context != m.opts.Context {
+		if msg.seq != m.connSeq {
 			return m, nil // switched to another context meanwhile
 		}
 		if msg.err != nil {
-			return m, m.onConnected(connectedMsg{err: fmt.Errorf("authentication: %w", msg.err)})
+			return m, m.onConnected(connectedMsg{seq: msg.seq, err: fmt.Errorf("authentication: %w", msg.err)})
 		}
 		if m.authed == nil {
 			m.authed = map[string]bool{}
@@ -108,22 +111,12 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case dashMsg:
 		if t, ok := m.tabByID(msg.tab).(*dashTab); ok {
-			return m, t.apply(msg)
-		}
-		return m, nil
-	case dashTickMsg:
-		if t, ok := m.tabByID(msg.tab).(*dashTab); ok {
-			return m, t.fetch(m)
+			return m, t.apply(m, msg)
 		}
 		return m, nil
 	case helmMsg:
 		if t, ok := m.tabByID(msg.tab).(*helmTab); ok {
-			return m, t.applyHelm(msg)
-		}
-		return m, nil
-	case helmTickMsg:
-		if t, ok := m.tabByID(msg.tab).(*helmTab); ok {
-			return m, t.fetch(m)
+			return m, t.applyHelm(m, msg)
 		}
 		return m, nil
 	case promMsg:
@@ -133,19 +126,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, t.apply(m, msg)
 		}
 		return m, nil
-	case metricsTickMsg:
-		if t, ok := m.tabByID(msg.tab).(*metricsTab); ok && !t.fetching {
-			return m, t.fetch(m)
-		}
-		return m, nil
+	case refreshMsg:
+		return m, m.onRefresh(msg)
 	case topMsg:
 		if t, ok := m.tabByID(msg.tab).(*topTab); ok {
 			return m, t.applyTop(m, msg)
-		}
-		return m, nil
-	case topTickMsg:
-		if t, ok := m.tabByID(msg.tab).(*topTab); ok {
-			return m, t.fetch(m)
 		}
 		return m, nil
 	case logPodsMsg:
@@ -155,12 +140,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case editDoneMsg:
 		return m, m.editDone(msg)
+	case pfStartedMsg:
+		return m, m.onForwardStarted(msg)
 	case pfEndedMsg:
-		// Forwards stopped by the user are already gone from the list.
-		for _, f := range m.forwards {
-			if f == msg.f {
-				return m, m.setStatus("port-forward ended: "+msg.f.String(), true)
-			}
+		return m, m.onForwardEnded(msg)
+	case pfRetryMsg:
+		return m, m.onForwardRetry(msg)
+	case filesMsg:
+		if t, ok := m.tabByID(msg.tab).(*fileTab); ok {
+			return m, t.loaded(m, msg)
 		}
 		return m, nil
 	case tea.KeyMsg:
@@ -234,7 +222,7 @@ func (m *Model) globalKey(k tea.KeyMsg) tea.Cmd {
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 		m.selectTab(int(key[0] - '1'))
 	case "x", "ctrl+w":
-		m.closeTab(m.active)
+		m.askCloseTab(m.active)
 	case ":", "ctrl+p":
 		return m.pickResource()
 	case "c":
@@ -303,7 +291,7 @@ func (m *Model) handleTermKey(t *termTab, k tea.KeyMsg) tea.Cmd {
 		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
 			m.selectTab(int(key[0] - '1'))
 		case "x", "w":
-			m.closeTab(m.active)
+			m.askCloseTab(m.active)
 		case "r":
 			t.restart()
 		case "b", "z":

@@ -255,6 +255,17 @@ func renderButtons(bs []button, x0 int) (string, [][2]int) {
 	return b.String(), spans
 }
 
+// fitButtons drops the last buttons, which also have keys, when they do not
+// fit in w cells.
+func fitButtons(bs []button, w int) []button {
+	for n, x := range bs {
+		if w -= ansi.StringWidth(x.label) + 3; w < 0 {
+			return bs[:n]
+		}
+	}
+	return bs
+}
+
 func hit(spans [][2]int, x int) int {
 	for i, s := range spans {
 		if x >= s[0] && x < s[1] {

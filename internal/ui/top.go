@@ -20,24 +20,21 @@ import (
 
 const topInterval = 10 * time.Second
 
-type (
-	topMsg struct {
-		tab   int
-		table *kube.Table
-		err   error
-	}
-	topTickMsg struct{ tab int }
-)
+type topMsg struct {
+	tab   int
+	table *kube.Table
+	err   error
+}
 
 // topTab is "top pods" (optionally on one node) or "top nodes": a list
 // table computed from metrics instead of watched, refreshed periodically.
 type topTab struct {
 	*listTab
-	nodes    bool   // top nodes instead of pods
-	node     string // top pods: only this node
-	sampler  *metrics.PodSampler
-	fetching bool
-	updated  time.Time
+	refresher
+	nodes   bool   // top nodes instead of pods
+	node    string // top pods: only this node
+	sampler *metrics.PodSampler
+	updated time.Time
 }
 
 var (
@@ -68,13 +65,14 @@ func (m *Model) openTop(nodes bool, node string) tea.Cmd {
 		}
 	}
 	l := newListTabNoWatch(m, res)
-	tt := &topTab{listTab: l, nodes: nodes, node: node, sampler: metrics.NewPodSampler()}
+	tt := &topTab{listTab: l, nodes: nodes, node: node, sampler: metrics.NewPodSampler(), refresher: refresher{kind: "top", def: topInterval}}
 	l.sortCol, l.desc = "CPU", true
 	m.applySavedSort(sortKey(tt), l)
 	l.extra = []button{}
 	if !nodes {
 		l.extra = append(l.extra, button{label: "node: " + orDefault(node, "all") + " ▾", on: true, act: func(m *Model) tea.Cmd { return tt.pickNode(m) }})
 	}
+	l.toolbar = func(m *Model) []button { return refreshButtons(m, tt) }
 	m.addTab(tt)
 	if !m.promChecked {
 		// the first fetch waits for Prometheus discovery (onProm starts it)
@@ -136,7 +134,7 @@ func (t *topTab) retargetNS(m *Model, ns string) tea.Cmd {
 	}
 	t.ns = ns
 	t.table = nil
-	return t.fetch(m)
+	return refetch(m, t)
 }
 
 func (t *topTab) pickNode(m *Model) tea.Cmd {
@@ -155,7 +153,7 @@ func (t *topTab) pickNode(m *Model) tea.Cmd {
 		for _, n := range l.Items {
 			names = append(names, n.Name)
 		}
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			cur := orDefault(t.node, "‹all nodes›")
 			m.overlay = newPicker("Node", names, cur, false, func(m *Model, v string) tea.Cmd {
 				if v == "‹all nodes›" {
@@ -164,7 +162,7 @@ func (t *topTab) pickNode(m *Model) tea.Cmd {
 				t.node = v
 				t.extra[0].label = "node: " + orDefault(v, "all") + " ▾"
 				t.table = nil
-				return t.fetch(m)
+				return refetch(m, t)
 			})
 			return nil
 		}}
@@ -180,6 +178,8 @@ func (t *topTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 			}
 		case "r", "ctrl+r":
 			return true, t.fetch(m)
+		case "i":
+			return true, pickRefresh(m, t)
 		case "enter":
 			if r := t.selected(); r != nil && t.nodes {
 				return true, m.openTop(false, r.Name)
@@ -200,10 +200,9 @@ func (t *topTab) hints(m *Model) []string {
 func (t *topTab) close() {}
 
 func (t *topTab) fetch(m *Model) tea.Cmd {
-	if m.client == nil || t.fetching {
+	if m.client == nil || !t.begin() {
 		return nil
 	}
-	t.fetching = true
 	c, prom, ns, node, nodes, id, sampler := m.client, m.prom, t.ns, t.node, t.nodes, t.tabID, t.sampler
 	return func() tea.Msg {
 		ctx, cancel := contextTimeout(30 * time.Second)
@@ -220,11 +219,13 @@ func (t *topTab) fetch(m *Model) tea.Cmd {
 }
 
 func (t *topTab) applyTop(m *Model, msg topMsg) tea.Cmd {
-	t.fetching = false
+	stale, cmd := end(m, t)
+	if stale {
+		return cmd
+	}
 	t.updated = time.Now()
 	t.apply(kube.Update{Table: msg.table, Err: msg.err})
-	id := t.tabID
-	return tea.Tick(topInterval, func(time.Time) tea.Msg { return topTickMsg{tab: id} })
+	return cmd
 }
 
 // ---- data -----------------------------------------------------------------------

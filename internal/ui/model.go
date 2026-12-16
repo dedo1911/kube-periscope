@@ -46,9 +46,11 @@ type Options struct {
 // Messages.
 type (
 	connectedMsg struct {
+		seq     int // the connection attempt it answers (Model.connSeq)
 		client  *kube.Client
 		catalog *kube.Catalog
 		err     error
+		reload  bool // only the API resources were read again
 	}
 	listUpdateMsg struct {
 		tab int
@@ -67,7 +69,13 @@ type (
 	permsMsg       struct{} // permissions checked: redraw
 	dirtyMsg       struct{}
 	tickMsg        struct{}
-	cmdMsg         struct{ fn func(m *Model) tea.Cmd } // run fn inside Update
+	// cmdMsg runs fn inside Update. With on set it is dropped when Periscope
+	// has connected elsewhere meanwhile: what it would open or ask is about
+	// an object of another cluster.
+	cmdMsg struct {
+		on *kube.Client
+		fn func(m *Model) tea.Cmd
+	}
 )
 
 // Model is the root Bubble Tea model.
@@ -82,6 +90,7 @@ type Model struct {
 	client     *kube.Client
 	catalog    *kube.Catalog
 	connecting bool
+	connSeq    int // the current connection attempt: answers of older ones are dropped
 	connErr    error
 	ns         string // "" = all namespaces
 
@@ -104,8 +113,7 @@ type Model struct {
 	stateSaved   string   // last JSON written
 	pendingViews []string // restored views waiting for their service (Alertmanager, OpenCost)
 
-	forwards []*kube.Forward
-	nextPF   int
+	forwards []*forward
 
 	focus       focusArea
 	showSidebar bool
@@ -191,6 +199,7 @@ func (m *Model) Init() tea.Cmd {
 }
 
 type authDoneMsg struct {
+	seq     int
 	context string
 	err     error
 }
@@ -200,6 +209,8 @@ type authDoneMsg struct {
 // the terminal, so that a browser login or a prompt works and the plugin
 // caches its credential; then the connection is made.
 func (m *Model) connectCmd(context string) tea.Cmd {
+	m.connSeq++
+	seq := m.connSeq
 	ec := m.kc.ExecPlugin(context)
 	if ec == nil || m.authed[context] {
 		return m.dialCmd(context)
@@ -209,7 +220,7 @@ func (m *Model) connectCmd(context string) tea.Cmd {
 		_, name, _ = m.kc.Contexts()
 	}
 	login := &kube.ExecLogin{Context: name, Exec: ec}
-	return m.handOver(tea.Exec(login, func(err error) tea.Msg { return authDoneMsg{context, err} }))
+	return m.handOver(tea.Exec(login, func(err error) tea.Msg { return authDoneMsg{seq, context, err} }))
 }
 
 // handOver runs cmd, a tea.Exec or tea.ExecProcess that gives the terminal
@@ -223,19 +234,19 @@ func (m *Model) handOver(cmd tea.Cmd) tea.Cmd {
 }
 
 func (m *Model) dialCmd(context string) tea.Cmd {
-	kc, ro := m.kc, m.opts.ReadOnly
+	kc, ro, seq := m.kc, m.opts.ReadOnly, m.connSeq
 	return func() tea.Msg {
 		c, err := kc.Connect(context, ro)
 		if err != nil {
-			return connectedMsg{err: err}
+			return connectedMsg{seq: seq, err: err}
 		}
 		ctx, cancel := contextTimeout(20 * time.Second)
 		defer cancel()
 		cat, err := c.Discover(ctx)
 		if err != nil {
-			return connectedMsg{client: c, err: err}
+			return connectedMsg{seq: seq, client: c, err: err}
 		}
-		return connectedMsg{client: c, catalog: cat}
+		return connectedMsg{seq: seq, client: c, catalog: cat}
 	}
 }
 
@@ -282,6 +293,14 @@ func (m *Model) resizeAll() {
 // ---- connection -----------------------------------------------------------
 
 func (m *Model) onConnected(msg connectedMsg) tea.Cmd {
+	if msg.seq != m.connSeq {
+		// The answer of a connection given up for another one. Taking its
+		// client would send the next actions to the wrong cluster.
+		return nil
+	}
+	if msg.reload && msg.err != nil {
+		return m.setStatus("cannot reload the API resources: "+msg.err.Error(), true) // still connected
+	}
 	m.connecting = false
 	if msg.err != nil {
 		m.connErr = msg.err
@@ -327,6 +346,9 @@ func (m *Model) onConnected(msg connectedMsg) tea.Cmd {
 			}
 		}
 	}
+	if !msg.reload {
+		restore = tea.Batch(restore, m.restoreForwards(m.client.Context))
+	}
 	status := m.setStatus("connected to "+m.client.Context, false)
 	if m.opts.ConfigErr != nil {
 		status = m.setStatus("configuration: "+m.opts.ConfigErr.Error(), true)
@@ -340,7 +362,20 @@ func (m *Model) switchContext(name string) tea.Cmd {
 	if m.client != nil && name == m.client.Context {
 		return nil
 	}
-	return m.connectTo(name)
+	return m.leaveFor(name)
+}
+
+// leaveFor connects to another context, asking first when that would lose
+// something (unsaved edits, a running drain, open shells).
+func (m *Model) leaveFor(name string) tea.Cmd {
+	lost := m.wouldLose()
+	if len(lost) == 0 {
+		return m.connectTo(name)
+	}
+	m.overlay = newConfirm(lostMessage(lost)+"\nConnect to "+name+" anyway?", "Connect", func(m *Model) tea.Cmd {
+		return m.connectTo(name)
+	})
+	return nil
 }
 
 // reconnect connects to the current context again (its kubeconfig entry
@@ -351,7 +386,7 @@ func (m *Model) reconnect() tea.Cmd {
 		name = m.client.Context
 	}
 	delete(m.authed, name) // a new exec plugin may need the terminal
-	return m.connectTo(name)
+	return m.leaveFor(name)
 }
 
 func (m *Model) connectTo(name string) tea.Cmd {
@@ -381,12 +416,12 @@ func (m *Model) rediscover() tea.Cmd {
 	if m.client == nil {
 		return nil
 	}
-	c := m.client
+	c, seq := m.client, m.connSeq
 	return func() tea.Msg {
 		ctx, cancel := contextTimeout(20 * time.Second)
 		defer cancel()
 		cat, err := c.Discover(ctx)
-		return connectedMsg{client: c, catalog: cat, err: err}
+		return connectedMsg{seq: seq, client: c, catalog: cat, err: err, reload: true}
 	}
 }
 
@@ -405,7 +440,7 @@ func (m *Model) setNamespace(ns string) tea.Cmd {
 		case *helmTab:
 			cmds = append(cmds, t.retargetNS(m, ns))
 		case *dashTab:
-			cmds = append(cmds, t.fetch(m))
+			cmds = append(cmds, refetch(m, t))
 		}
 	}
 	if ns == "" {
@@ -478,6 +513,29 @@ func (m *Model) moveTab(delta int) {
 	}
 }
 
+// askCloseTab closes tab i, asking first when that would lose something.
+func (m *Model) askCloseTab(i int) {
+	if i < 0 || i >= len(m.tabs) {
+		return
+	}
+	t := m.tabs[i]
+	w := closeWarning(t)
+	if w == "" {
+		m.closeTab(i)
+		return
+	}
+	m.overlay = newConfirm(lostMessage([]string{w})+"\nClose the tab anyway?", "Close", func(m *Model) tea.Cmd {
+		for j, tb := range m.tabs { // it may have moved meanwhile
+			if tb == t {
+				m.closeTab(j)
+				break
+			}
+		}
+		return nil
+	})
+}
+
+// closeTab closes tab i at once.
 func (m *Model) closeTab(i int) {
 	if i < 0 || i >= len(m.tabs) {
 		return
@@ -496,23 +554,6 @@ func (m *Model) closeTab(i int) {
 
 // ---- port-forwards --------------------------------------------------------
 
-func (m *Model) stopForwards() {
-	for _, f := range m.forwards {
-		f.Stop()
-	}
-	m.forwards = nil
-}
-
-func (m *Model) activeForwards() int {
-	n := 0
-	for _, f := range m.forwards {
-		if done, _ := f.State(); !done {
-			n++
-		}
-	}
-	return n
-}
-
 func (m *Model) openForwardsTab() {
 	for i, t := range m.tabs {
 		if _, ok := t.(*pfTab); ok {
@@ -527,15 +568,6 @@ func (m *Model) openForwardsTab() {
 // ---- quit -----------------------------------------------------------------
 
 func (m *Model) quit() tea.Cmd {
-	shells := 0
-	for _, t := range m.tabs {
-		if s, ok := t.(*termTab); ok {
-			if dead, _ := s.sess.Exited(); !dead {
-				shells++
-			}
-		}
-	}
-	pfs := m.activeForwards()
 	doQuit := func(m *Model) tea.Cmd {
 		m.saveState()
 		for _, t := range m.tabs {
@@ -544,18 +576,50 @@ func (m *Model) quit() tea.Cmd {
 		m.stopForwards()
 		return tea.Quit
 	}
-	if shells+pfs == 0 {
+	lost := m.wouldLose()
+	if len(lost) == 0 {
 		return doQuit(m)
 	}
-	var what []string
-	if shells > 0 {
-		what = append(what, plural(shells, "shell", "shells"))
-	}
-	if pfs > 0 {
-		what = append(what, plural(pfs, "port-forward", "port-forwards"))
-	}
-	m.overlay = newConfirm(fmt.Sprintf("%s still open. Quit?", joinAnd(what)), "Quit", doQuit)
+	m.overlay = newConfirm(lostMessage(lost)+"\nQuit anyway?", "Quit", doQuit)
 	return nil
+}
+
+// closeWarner is implemented by tabs whose closing can lose work; the text
+// says what ("" when nothing would be lost).
+type closeWarner interface{ closeWarning() string }
+
+func closeWarning(t tab) string {
+	if w, ok := t.(closeWarner); ok {
+		return w.closeWarning()
+	}
+	return ""
+}
+
+// wouldLose lists what closing every tab and connection would lose.
+func (m *Model) wouldLose() []string {
+	var out []string
+	shells := 0
+	for _, t := range m.tabs {
+		if s, ok := t.(*termTab); ok {
+			if dead, _ := s.sess.Exited(); !dead {
+				shells++
+			}
+		}
+		if w := closeWarning(t); w != "" {
+			out = append(out, w)
+		}
+	}
+	if shells > 0 {
+		out = append(out, plural(shells, "open shell", "open shells"))
+	}
+	if n := m.activeForwards(); n > 0 {
+		out = append(out, plural(n, "active port-forward", "active port-forwards"))
+	}
+	return out
+}
+
+func lostMessage(lost []string) string {
+	return "This would end:\n  • " + strings.Join(lost, "\n  • ")
 }
 
 func plural(n int, one, many string) string {
@@ -563,16 +627,6 @@ func plural(n int, one, many string) string {
 		return fmt.Sprintf("1 %s", one)
 	}
 	return fmt.Sprintf("%d %s", n, many)
-}
-
-func joinAnd(s []string) string {
-	switch len(s) {
-	case 0:
-		return ""
-	case 1:
-		return s[0]
-	}
-	return fmt.Sprintf("%s and %s", s[0], s[1])
 }
 
 // ---- pickers --------------------------------------------------------------
@@ -609,7 +663,7 @@ func (m *Model) pickNamespace() tea.Cmd {
 		ctx, cancel := contextTimeout(10 * time.Second)
 		defer cancel()
 		names, err := c.Namespaces(ctx)
-		return cmdMsg{fn: func(m *Model) tea.Cmd {
+		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
 			if err != nil {
 				// Without permission to list namespaces the name can still
 				// be typed.

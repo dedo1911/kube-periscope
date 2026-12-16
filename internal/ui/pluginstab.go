@@ -92,7 +92,7 @@ func (m *Model) onPluginsIndex(msg pluginsIndexMsg) tea.Cmd {
 	t.updating = false
 	t.reload()
 	if msg.err != nil {
-		return m.setStatus("krew update: "+firstLine(msg.err.Error()), true)
+		return m.setStatus("krew update: "+kube.FirstLine(msg.err.Error()), true)
 	}
 	if t.upgrades > 0 {
 		return m.setStatus(fmt.Sprintf("krew index updated: %s (u upgrades all)", plural(t.upgrades, "upgrade", "upgrades")), false)

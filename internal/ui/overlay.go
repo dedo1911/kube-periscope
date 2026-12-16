@@ -195,6 +195,9 @@ func (m *Model) openActionMenu(l *listTab, x, y int) tea.Cmd {
 	if r == nil {
 		return nil
 	}
+	if len(l.marked) > 0 && m.client != nil {
+		return m.openBulkMenu(l, x, y)
+	}
 	if x < 0 {
 		x = m.sidebarWidth() + 4
 		y = 3 + listRowsY + (l.cursor - l.offset) + 1
@@ -469,12 +472,14 @@ var helpText = [][2]string{
 	{"sidebar Plugins", "kubectl plugins: krew and PATH (I U ctrl+d, i available, u all)"},
 	{"", "Overview, metrics, extensions"},
 	{"sidebar Cluster", "Overview, Top Nodes, Top Pods"},
-	{"sidebar Extensions", "Helm, Flux, cert-manager, CNPG, ESO, KEDA, Kyverno, alerts, OpenCost"},
+	{"sidebar Extensions", "Helm, Flux, Argo CD, cert-manager, CNPG, ESO, KEDA, Kyverno, alerts, OpenCost"},
 	{"M", "metrics charts of a pod, workload or node"},
 	{"T", "on a node: top pods of the node"},
 	{"- +  ← →", "metrics: shorter / longer time range"},
 	{"R S U", "Flux: reconcile, suspend, resume · ESO: R sync · KEDA: S/U"},
+	{"R u U =", "Argo CD: sync, refresh, hard refresh, differences"},
 	{"v y h R", "Helm: values, manifest, history, rollback"},
+	{"r i", "refresh now, choose the interval of the automatic refresh"},
 	{"ctrl+b", "hide / show the sidebar"},
 	{"ctrl+r", "reload API resources (new CRDs)"},
 	{"q  ctrl+c", "quit"},
@@ -490,7 +495,9 @@ var helpText = [][2]string{
 	{"Y", "duplicate the object into a new one"},
 	{"l s f b", "logs, shell, port-forward, debug (ephemeral container)"},
 	{"S R ctrl+d", "scale, restart, delete"},
-	{"h", "rollout history and undo (deployments, statefulsets, daemonsets)"},
+	{"h i", "rollout history (compare, undo), change an image"},
+	{"F", "files: of a pod, a workload, or a persistent volume claim"},
+	{"space  ctrl+a  esc", "mark rows, mark all, unmark: delete, restart, scale… them all"},
 	{"v r", "events of the object, related objects (owners, pods, config…)"},
 	{"ctrl+y", "copy the name (in views: the text, or the lines matching /)"},
 	{"C U D s", "node: cordon, uncordon, drain, root shell on the node"},
@@ -498,7 +505,11 @@ var helpText = [][2]string{
 	{"K F", "Kyverno: policy results of any object, policy Audit ⇄ Enforce"},
 	{"D", "secret: decoded data (s shows / hides the values)"},
 	{"/  w  ← →", "filter, wide columns, scroll sideways"},
+	{"filter", "words, !word, ~regex, \"two words\", l:app=web (labels)"},
 	{"o O  click header", "sort column, reverse"},
+	{"", "Files"},
+	{"enter  backspace", "open the directory or file, go up"},
+	{"d u + ctrl+d", "download, upload, new directory, delete"},
 	{"", "Contexts (kubeconfig)"},
 	{"enter u s", "switch to it, make it current, default namespace"},
 	{"R D E", "rename, duplicate (own cluster and user), edit the file"},
@@ -510,6 +521,7 @@ var helpText = [][2]string{
 	{"w  ← →", "wrap, scroll sideways"},
 	{"p c", "logs: pick pods (workloads, like stern), container"},
 	{"f t v", "logs: follow, timestamps, previous container"},
+	{"& J", "logs: show only matching lines, readable JSON"},
 	{"ctrl+s", "logs: save everything received to a file"},
 	{"", "Editor (YAML, edit, new)"},
 	{"vim keys", "normal / insert / visual (v V), counts, d c y > < p u ctrl+r ."},
@@ -535,6 +547,15 @@ var helpText = [][2]string{
 	{PrefixKey + " s / x / u", "sidebar, close, scroll history"},
 }
 
+// LegalNotice are the Appropriate Legal Notices of the license, shown by
+// --version and at the end of the help. The attribution must be preserved:
+// see the NOTICE file.
+const LegalNotice = `Periscope, by Dario Emerson and contributors
+https://github.com/dedo1911/kube-periscope
+Copyright (C) 2026 Dario Emerson and the Periscope contributors
+Free software under the GNU AGPL v3, with additional terms (see NOTICE).
+There is NO WARRANTY, to the extent permitted by law.`
+
 func newHelp() *help {
 	h := &help{}
 	for _, l := range helpText {
@@ -546,7 +567,11 @@ func newHelp() *help {
 	}
 	h.lines = append(h.lines, "", styleDim.Render("  Mouse: click to select and open, right click for actions,"),
 		styleDim.Render("  wheel to scroll, click tabs/headers/buttons. --no-mouse keeps"),
-		styleDim.Render("  the terminal's own text selection."))
+		styleDim.Render("  the terminal's own text selection."),
+		"", styleTitle.Render(" About"))
+	for _, l := range strings.Split(LegalNotice, "\n") {
+		h.lines = append(h.lines, "  "+l)
+	}
 	return h
 }
 

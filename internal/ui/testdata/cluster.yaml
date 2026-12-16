@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: demo}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: demo}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: http
+        image: busybox:1.37
+        command: [sh, -c, "mkdir -p /www && echo hello > /www/index.html && httpd -f -p 8080 -h /www"]
+        ports: [{containerPort: 8080}]
+      - name: logger
+        image: busybox:1.37
+        command: [sh, -c, 'i=0; while true; do echo "{\"level\":\"info\",\"msg\":\"tick\",\"n\":$i}"; i=$((i+1)); sleep 1; done']
+---
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: demo}
+spec: {selector: {app: web}, ports: [{port: 80, targetPort: 8080}]}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: demo}
+spec:
+  serviceName: db
+  replicas: 1
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: db
+        image: debian:stable-slim
+        command: [sh, -c, "mkdir -p /data/sub; echo content > /data/sub/file.txt; ln -sf sub /data/link; sleep infinity"]
+        volumeMounts: [{name: data, mountPath: /data}]
+  volumeClaimTemplates:
+  - metadata: {name: data}
+    spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Mi}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: crash, namespace: demo}
+spec:
+  containers: [{name: c, image: "busybox:1.37", command: [sh, -c, "echo started; exit 1"]}]
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: distroless, namespace: demo}
+spec:
+  containers: [{name: c, image: "registry.k8s.io/pause:3.10"}]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: lister, namespace: demo}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: lister, namespace: demo}
+rules: [{apiGroups: [""], resources: [pods], verbs: [get, list]}]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: lister, namespace: demo}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: lister}
+subjects: [{kind: ServiceAccount, name: lister, namespace: demo}]

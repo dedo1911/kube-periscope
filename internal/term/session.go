@@ -62,7 +62,7 @@ type Session struct {
 	onResize func(cols, rows int)
 	notify   func()
 
-	in *io.PipeWriter // input of the current run
+	in *inputQueue // input of the current run
 }
 
 // New prepares a session; Start runs it. notify is called (it must not
@@ -120,7 +120,7 @@ func (s *Session) drain(emu *vt.Emulator) {
 			in := s.in
 			s.mu.Unlock()
 			if in != nil {
-				go func(b []byte) { _, _ = in.Write(b) }(append([]byte(nil), buf[:n]...))
+				in.push(buf[:n])
 			}
 		}
 		if err != nil {
@@ -145,7 +145,8 @@ func (w screenWriter) Write(p []byte) (int, error) {
 func (s *Session) start() {
 	pr, pw := io.Pipe()
 	s.mu.Lock()
-	s.in = pw
+	in := newInputQueue(pw)
+	s.in = in
 	s.running = true
 	s.exitErr = nil
 	s.mu.Unlock()
@@ -155,10 +156,11 @@ func (s *Session) start() {
 		s.mu.Lock()
 		s.running = false
 		s.exitErr = err
-		if s.in == pw {
+		if s.in == in {
 			s.in = nil
 		}
 		s.mu.Unlock()
+		in.close()
 		s.notify()
 	}()
 }
@@ -170,8 +172,7 @@ func (s *Session) Write(p []byte) {
 	s.scroll = 0
 	s.mu.Unlock()
 	if in != nil {
-		// The pipe blocks until the program reads: never block the UI.
-		go func() { _, _ = in.Write(p) }()
+		in.push(p)
 	}
 }
 
@@ -232,7 +233,7 @@ func (s *Session) Close() {
 	s.in = nil
 	s.mu.Unlock()
 	if in != nil {
-		_ = in.Close()
+		in.close()
 	}
 	_ = s.emu.Close()
 }

@@ -2,26 +2,42 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/tools/remotecommand"
 	"k8s.io/client-go/transport/spdy"
+	utilexec "k8s.io/client-go/util/exec"
 	"k8s.io/streaming/pkg/httpstream"
 )
 
-// ShellCommand starts bash when the image has it, sh otherwise (as Lens
-// does).
-var ShellCommand = []string{"sh", "-c", "clear; (bash || ash || sh)"}
+// shellScript becomes bash when the image has it, else ash or sh. With exec
+// there is one shell only: in "bash || sh" leaving bash after a command that
+// failed would start another one.
+const shellScript = "clear 2>/dev/null; for s in bash ash; do command -v $s >/dev/null 2>&1 && exec $s; done; exec sh"
+
+// ShellCommand opens the best shell of a container.
+var ShellCommand = []string{"sh", "-c", shellScript}
+
+// ShellExit tells whether err is only the exit status of the last command
+// of a shell the user left, not a failure to run it (126 and 127).
+func ShellExit(err error) bool {
+	var ee utilexec.ExitError
+	return errors.As(err, &ee) && ee.Exited() && ee.ExitStatus() != 126 && ee.ExitStatus() != 127
+}
 
 // SizeQueue delivers terminal sizes to a running exec.
 type SizeQueue struct {
@@ -68,29 +84,49 @@ func (c *Client) Exec(ctx context.Context, ns, pod, container string, command []
 	if err := c.checkWrite(); err != nil {
 		return err
 	}
-	req := c.Core.CoreV1().RESTClient().Post().
-		Resource("pods").Namespace(ns).Name(pod).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Container: container, Command: command,
-			Stdin: true, Stdout: true, Stderr: false, TTY: true,
-		}, scheme.ParameterCodec)
-
-	spdyExec, err := remotecommand.NewSPDYExecutor(c.Config, "POST", req.URL())
-	if err != nil {
-		return err
-	}
-	wsExec, err := remotecommand.NewWebSocketExecutor(c.Config, "GET", req.URL().String())
-	if err != nil {
-		return err
-	}
-	exec, err := remotecommand.NewFallbackExecutor(wsExec, spdyExec, func(err error) bool {
-		return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
+	exec, err := c.executor(ns, pod, &corev1.PodExecOptions{
+		Container: container, Command: command,
+		Stdin: true, Stdout: true, Stderr: false, TTY: true,
 	})
 	if err != nil {
 		return err
 	}
 	return exec.StreamWithContext(ctx, remotecommand.StreamOptions{
 		Stdin: stdin, Stdout: stdout, Tty: true, TerminalSizeQueue: sizes,
+	})
+}
+
+// execute runs a command without a terminal. It does not check the
+// read-only mode: the callers that change something do.
+func (c *Client) execute(ctx context.Context, ns, pod, container string, command []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if c.exec != nil {
+		return c.exec(ctx, command, stdin, stdout, stderr)
+	}
+	exec, err := c.executor(ns, pod, &corev1.PodExecOptions{
+		Container: container, Command: command,
+		Stdin: stdin != nil, Stdout: true, Stderr: true,
+	})
+	if err != nil {
+		return err
+	}
+	return exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: stdin, Stdout: stdout, Stderr: stderr})
+}
+
+// executor prepares an exec: WebSockets first, SPDY with old API servers.
+func (c *Client) executor(ns, pod string, o *corev1.PodExecOptions) (remotecommand.Executor, error) {
+	req := c.Core.CoreV1().RESTClient().Post().
+		Resource("pods").Namespace(ns).Name(pod).SubResource("exec").
+		VersionedParams(o, scheme.ParameterCodec)
+	spdyExec, err := remotecommand.NewSPDYExecutor(c.Config, "POST", req.URL())
+	if err != nil {
+		return nil, err
+	}
+	wsExec, err := remotecommand.NewWebSocketExecutor(c.Config, "GET", req.URL().String())
+	if err != nil {
+		return nil, err
+	}
+	return remotecommand.NewFallbackExecutor(wsExec, spdyExec, func(err error) bool {
+		return httpstream.IsUpgradeFailure(err) || httpstream.IsHTTPSProxyError(err)
 	})
 }
 
@@ -200,10 +236,15 @@ func (c *Client) PortForward(ns, pod, target string, localPort, remotePort int, 
 		return nil, err
 	}
 	errc := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		err := pf.ForwardPorts()
+		cancel()
 		f.mu.Lock()
-		f.done, f.err = true, err
+		if f.err == nil {
+			f.err = err
+		}
+		f.done = true
 		f.mu.Unlock()
 		errc <- err
 		if onEnd != nil {
@@ -224,7 +265,42 @@ func (c *Client) PortForward(ns, pod, target string, localPort, remotePort int, 
 	} else {
 		f.LocalPort = localPort
 	}
+	go c.endWithPod(ctx, f)
 	return f, nil
+}
+
+const podCheck = 3 * time.Second
+
+// endWithPod stops a forward when its pod goes. The API server keeps the
+// connection open, and it would only fail when used.
+func (c *Client) endWithPod(ctx context.Context, f *Forward) {
+	uid := types.UID("")
+	for {
+		gctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		p, err := c.Core.CoreV1().Pods(f.Namespace).Get(gctx, f.Pod, metav1.GetOptions{})
+		cancel()
+		gone := apierrors.IsNotFound(err)
+		if err == nil {
+			if uid == "" {
+				uid = p.UID
+			}
+			gone = p.UID != uid || p.DeletionTimestamp != nil ||
+				p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if gone {
+			f.mu.Lock()
+			f.err = fmt.Errorf("pod %s is gone", f.Pod)
+			f.mu.Unlock()
+			f.Stop()
+			return
+		}
+		if !Sleep(ctx, podCheck) {
+			return
+		}
+	}
 }
 
 // ParsePorts parses "8080:80", "80" (same local port) or ":80" (random

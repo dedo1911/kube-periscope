@@ -8,6 +8,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 )
 
 // Column is a table column as printed by kubectl.
@@ -22,6 +23,7 @@ type Row struct {
 	Name      string
 	Namespace string
 	UID       string
+	Version   string // resource version
 	Created   time.Time
 	Labels    map[string]string
 	Cells     []string
@@ -69,11 +71,18 @@ func (c *Client) ListTable(ctx context.Context, r Resource, ns string) (*Table, 
 
 // ListTableSelected is ListTable limited by a field selector ("" = all).
 func (c *Client) ListTableSelected(ctx context.Context, r Resource, ns, fieldSelector string) (*Table, error) {
-	// The state of each container is only in the whole object.
-	pods := r.Is("", "pods")
+	raw, err := c.tableRequest(r, ns, fieldSelector).Do(ctx).Raw()
+	if err != nil {
+		return nil, err
+	}
+	return parseTable(raw, r.Is("", "pods"))
+}
+
+// tableRequest asks for the collection rendered as a table.
+func (c *Client) tableRequest(r Resource, ns, fieldSelector string) *rest.Request {
 	include := "Metadata"
-	if pods {
-		include = "Object"
+	if r.Is("", "pods") {
+		include = "Object" // the state of each container is only there
 	}
 	req := c.Core.CoreV1().RESTClient().Get().
 		AbsPath(apiPath(r, ns)).
@@ -82,11 +91,7 @@ func (c *Client) ListTableSelected(ctx context.Context, r Resource, ns, fieldSel
 	if fieldSelector != "" {
 		req = req.Param("fieldSelector", fieldSelector)
 	}
-	raw, err := req.Do(ctx).Raw()
-	if err != nil {
-		return nil, err
-	}
-	return parseTable(raw, pods)
+	return req
 }
 
 // parseTable decodes a Table; pods tells that its rows embed whole pods.
@@ -111,7 +116,7 @@ func parseTable(raw []byte, pods bool) (*Table, error) {
 			var pm metav1.PartialObjectMetadata
 			if json.Unmarshal(r.Object.Raw, &pm) == nil {
 				row.Name, row.Namespace = pm.Name, pm.Namespace
-				row.UID = string(pm.UID)
+				row.UID, row.Version = string(pm.UID), pm.ResourceVersion
 				row.Created = pm.CreationTimestamp.Time
 				row.Labels = pm.Labels
 			}

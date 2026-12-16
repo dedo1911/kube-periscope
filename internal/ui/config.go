@@ -29,6 +29,9 @@ import (
 //	nodeShellImage: busybox:1.37
 //	nodeShellNamespace: default
 //	confirmApply: true     # :w in the editor shows the diff and asks first
+//	filesImage: busybox:1.37 # helper pods that read a volume claim
+//	commands:              # your own actions, see CustomCommand
+//	  - {name: Stern, key: ctrl+t, resources: [pods], command: 'stern -n "$NAMESPACE" "$NAME"'}
 //	editorKeys: micro      # vim (default) or micro: modeless keys, ctrl+s saves
 type Config struct {
 	Theme              ThemeConfig       `json:"theme,omitempty"`
@@ -38,6 +41,8 @@ type Config struct {
 	NodeShellNamespace string            `json:"nodeShellNamespace,omitempty"`
 	ConfirmApply       *bool             `json:"confirmApply,omitempty"`
 	EditorKeys         string            `json:"editorKeys,omitempty"`
+	FilesImage         string            `json:"filesImage,omitempty"`
+	Commands           []CustomCommand   `json:"commands,omitempty"`
 }
 
 // ThemeConfig picks a built-in theme and overrides some of its colors.
@@ -111,6 +116,11 @@ func (c *Config) validate() error {
 	}
 	if _, ok := editor.ParseKeymap(c.EditorKeys); !ok {
 		return fmt.Errorf("editorKeys: %q is neither vim nor micro", c.EditorKeys)
+	}
+	for _, cmd := range c.Commands {
+		if err := cmd.validate(); err != nil {
+			return err
+		}
 	}
 	var unknown []string
 	for k := range c.Keys {
@@ -194,6 +204,13 @@ func (c *Config) nodeShellImage() string {
 	return kube.DefaultNodeShellImage
 }
 
+func (c *Config) filesImage() string {
+	if c != nil && c.FilesImage != "" {
+		return c.FilesImage
+	}
+	return kube.DefaultDebugImage
+}
+
 func (c *Config) nodeShellNamespace() string {
 	if c != nil && c.NodeShellNamespace != "" {
 		return c.NodeShellNamespace
@@ -228,6 +245,8 @@ var actionIDs = map[string]bool{
 	"export-context": true, "delete-context": true, "policy-reports": true, "policy-mode": true,
 	"duplicate-context": true, "edit-kubeconfig": true,
 	"bastion-add": true, "bastion-connect": true, "bastion-stop": true, "bastion-remove": true,
+	"files": true, "file-download": true, "file-delete": true, "set-image": true,
+	"argo-sync": true, "argo-refresh": true, "argo-hard-refresh": true, "argo-diff": true,
 	"plugin-info": true, "plugin-install": true, "plugin-upgrade": true, "plugin-homepage": true, "plugin-uninstall": true,
 }
 

@@ -406,8 +406,8 @@ func TestRevisionPicker(t *testing.T) {
 	m := testModel(t)
 	m.client = &kube.Client{Perms: &kube.Permissions{}}
 	revs := []kube.Revision{
-		{Number: 3, Current: true, Created: time.Now().Add(-time.Hour), Images: []string{"web:3"}},
-		{Number: 2, Created: time.Now().Add(-48 * time.Hour), Images: []string{"web:2"}, Cause: "bump"},
+		{Number: 3, Current: true, Created: time.Now().Add(-time.Hour), Images: []string{"web:3"}, Template: "image: web:3\n"},
+		{Number: 2, Created: time.Now().Add(-48 * time.Hour), Images: []string{"web:2"}, Cause: "bump", Template: "image: web:2\n"},
 	}
 	m.pickRevision(deploysRes, kube.Row{Name: "web", Namespace: "default"}, revs)
 	p, ok := m.overlay.(*picker)
@@ -416,8 +416,8 @@ func TestRevisionPicker(t *testing.T) {
 	}
 	m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	c, ok := m.overlay.(*confirm)
-	if !ok || !strings.Contains(c.msg, "revision 2") {
+	d, ok := m.overlay.(*diffView)
+	if !ok || !strings.Contains(d.title, "revision 2") || d.onYes == nil || !strings.Contains(strings.Join(d.lines, "\n"), "-image: web:3\n+image: web:2") {
 		t.Fatalf("overlay after picking = %T", m.overlay)
 	}
 }
@@ -476,7 +476,7 @@ func TestLogLineWithCarriageReturns(t *testing.T) {
 		pw.Write([]byte("(Reading database ... \r(Reading database ... 5%\r(Reading database ... 100%\r(Reading database ... 22069 files installed.)\n\x1b[2Kdone\n"))
 		pw.Close()
 	}()
-	var last time.Time
+	var last logPos
 	failures := 0
 	lt.ping = func() {}
 	if err := lt.read(context.Background(), pr, "web-1", "app", &last, &failures); err != nil {

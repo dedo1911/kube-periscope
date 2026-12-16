@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/metadata"
 )
 
 // Resource is one listable API resource (built-in or custom).
@@ -219,14 +220,18 @@ func (c *Client) Discover(ctx context.Context) (*Catalog, error) {
 func (c *Client) customGroups(ctx context.Context) map[string]bool {
 	out := map[string]bool{}
 	gvr := schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
-	l, err := c.Dyn.Resource(gvr).List(ctx, metav1.ListOptions{})
+	mc, err := metadata.NewForConfig(c.Config)
+	if err != nil {
+		return nil
+	}
+	// The names are enough (always "plural.group", as Resource.ID); the
+	// schemas of the CRDs can be many megabytes.
+	l, err := mc.Resource(gvr).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil
 	}
 	for _, it := range l.Items {
-		group, _, _ := unstructuredString(it.Object, "spec", "group")
-		plural, _, _ := unstructuredString(it.Object, "spec", "names", "plural")
-		out[plural+"."+group] = true
+		out[it.Name] = true
 	}
 	return out
 }
@@ -301,20 +306,4 @@ func arrange(all []Resource) []Section {
 		secs = append(secs, other)
 	}
 	return secs
-}
-
-func unstructuredString(obj map[string]any, path ...string) (string, bool, error) {
-	cur := any(obj)
-	for _, p := range path {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return "", false, nil
-		}
-		cur, ok = m[p]
-		if !ok {
-			return "", false, nil
-		}
-	}
-	s, ok := cur.(string)
-	return s, ok, nil
 }

@@ -19,12 +19,10 @@ type (
 	}
 	metricsMsg struct {
 		tab  int
-		gen  int
 		res  metrics.Result
 		pods []metrics.PodRef
 		err  error
 	}
-	metricsTickMsg struct{ tab int }
 )
 
 var chartColors = map[metrics.Metric]lipgloss.Color{
@@ -34,8 +32,11 @@ var chartColors = map[metrics.Metric]lipgloss.Color{
 
 var windows = []time.Duration{15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour, 7 * 24 * time.Hour}
 
+const metricsInterval = 15 * time.Second
+
 // metricsTab charts the resource usage of a pod, a workload or a node.
 type metricsTab struct {
+	refresher
 	tabID  int
 	label  string
 	owner  kube.Resource // the pod, workload or node resource
@@ -44,11 +45,10 @@ type metricsTab struct {
 	target metrics.Target
 	window time.Duration
 
-	src      metrics.Source
-	res      metrics.Result
-	err      error
-	fetching bool
-	gen      int // bumped when the window changes: stale results are dropped
+	src     metrics.Source
+	updated time.Time
+	res     metrics.Result
+	err     error
 
 	buttons  []button
 	btnSpans [][2]int
@@ -82,7 +82,7 @@ func (m *Model) openMetrics(r kube.Resource, row kube.Row) tea.Cmd {
 		}
 	}
 	mt := &metricsTab{tabID: m.newID(), owner: r, ns: row.Namespace, name: row.Name, target: t, window: time.Hour,
-		label: shortKind(r) + "/" + row.Name}
+		label: shortKind(r) + "/" + row.Name, refresher: refresher{kind: "metrics", def: metricsInterval}}
 	m.addTab(mt)
 	return mt.resolve(m)
 }
@@ -94,7 +94,6 @@ func (t *metricsTab) resolve(m *Model) tea.Cmd {
 		t.useSource(m)
 		return t.fetch(m)
 	}
-	t.fetching = true
 	return m.discoverProm()
 }
 
@@ -139,19 +138,11 @@ func (t *metricsTab) useSource(m *Model) {
 	}
 }
 
-func (t *metricsTab) interval() time.Duration {
-	if t.src != nil && t.src.Live() {
-		return 10 * time.Second
-	}
-	return max(metrics.Step(t.window), 15*time.Second)
-}
-
 func (t *metricsTab) fetch(m *Model) tea.Cmd {
-	if t.src == nil || m.client == nil {
+	if t.src == nil || m.client == nil || !t.begin() {
 		return nil
 	}
-	t.fetching = true
-	c, src, target, window, id, gen := m.client, t.src, t.target, t.window, t.tabID, t.gen
+	c, src, target, window, id := m.client, t.src, t.target, t.window, t.tabID
 	owner, ns, name := t.owner, t.ns, t.name
 	return func() tea.Msg {
 		ctx, cancel := contextTimeout(30 * time.Second)
@@ -169,21 +160,21 @@ func (t *metricsTab) fetch(m *Model) tea.Cmd {
 			target.Pods = pods
 		}
 		res, err := src.Fetch(ctx, target, window)
-		return metricsMsg{tab: id, gen: gen, res: res, pods: pods, err: err}
+		return metricsMsg{tab: id, res: res, pods: pods, err: err}
 	}
 }
 
 func (t *metricsTab) apply(m *Model, msg metricsMsg) tea.Cmd {
-	if msg.gen != t.gen {
-		return nil // the time range changed meanwhile: a newer fetch is running
+	stale, cmd := end(m, t)
+	if stale { // the time range changed meanwhile
+		return cmd
 	}
-	t.fetching = false
 	t.err = msg.err
 	if msg.res.Series != nil {
 		t.res = msg.res
 	}
-	id := t.tabID
-	return tea.Tick(t.interval(), func(time.Time) tea.Msg { return metricsTickMsg{tab: id} })
+	t.updated = time.Now()
+	return cmd
 }
 
 func (t *metricsTab) setWindow(m *Model, d time.Duration) tea.Cmd {
@@ -194,8 +185,7 @@ func (t *metricsTab) setWindow(m *Model, d time.Duration) tea.Cmd {
 		return nil
 	}
 	t.window = d
-	t.gen++
-	return t.fetch(m)
+	return refetch(m, t)
 }
 
 func (t *metricsTab) id() int       { return t.tabID }
@@ -206,6 +196,9 @@ func (t *metricsTab) boxTitle(m *Model) string {
 	s := "Metrics · " + strings.ToLower(t.owner.Kind) + "/" + t.name
 	if t.ns != "" {
 		s += " · " + t.ns
+	}
+	if !t.updated.IsZero() {
+		s += " · updated " + t.updated.Format("15:04:05")
 	}
 	return s
 }
@@ -239,6 +232,8 @@ func (t *metricsTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		return true, t.moveWindow(m, -1)
 	case "r", "ctrl+r":
 		return true, t.fetch(m)
+	case "i":
+		return true, pickRefresh(m, t)
 	case "l":
 		if !t.owner.Is("", "nodes") {
 			return true, m.openLogs(t.owner, kube.Row{Name: t.name, Namespace: t.ns})
@@ -254,7 +249,7 @@ func (t *metricsTab) hints(m *Model) []string {
 	if t.src == nil || !t.src.Live() {
 		h = append(h, keyHint("- +", "time range"))
 	}
-	h = append(h, keyHint("r", "refresh"))
+	h = append(h, keyHint("r", "refresh"), keyHint("i", "auto-refresh"))
 	if !t.owner.Is("", "nodes") {
 		h = append(h, keyHint("l", "logs"))
 	}
@@ -270,17 +265,17 @@ func (t *metricsTab) lines(m *Model, w, h int, focused bool) []string {
 			t.buttons = append(t.buttons, button{label: fmtWindow(d), on: d == t.window, act: func(m *Model) tea.Cmd { return t.setWindow(m, d) }})
 		}
 	}
-	t.buttons = append(t.buttons, button{label: "↻ refresh", act: func(m *Model) tea.Cmd { return t.fetch(m) }})
+	t.buttons = append(t.buttons, refreshButtons(m, t)...)
 	bar, spans := renderButtons(t.buttons, 0)
 	t.btnSpans = spans
 	switch {
 	case t.src == nil:
 		bar += "  " + styleDim.Render("looking for Prometheus…")
 	case t.err != nil:
-		bar += "  " + styleErr.Render("⚠ "+firstLine(t.err.Error()))
+		bar += "  " + styleErr.Render("⚠ "+kube.FirstLine(t.err.Error()))
 	default:
 		bar += "  " + styleDim.Render("source: "+t.src.Name())
-		if t.fetching {
+		if t.busy {
 			bar += styleDim.Render(" · loading…")
 		}
 	}

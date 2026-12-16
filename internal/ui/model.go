@@ -131,14 +131,11 @@ type Model struct {
 	dirty chan struct{}
 
 	// Click areas from the last render.
-	tabX      [][3]int // per visible tab: start, close-button start, end
-	tabStart  int      // index of the first visible tab
-	ctxX      [2]int
-	nsX       [2]int
-	helpX     [2]int
-	lastClick time.Time
-	lastKey   string
-	mouseBtn  bool
+	tabX     [][3]int // per visible tab: start, close-button start, end
+	tabStart int      // index of the first visible tab
+	ctxX     [2]int
+	nsX      [2]int
+	helpX    [2]int
 }
 
 // New builds the model; the connection starts in Init.

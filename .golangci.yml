@@ -2,3 +2,11 @@ version: "2"
 linters:
   default: none
   enable: [govet, ineffassign, staticcheck, unused]
+  settings:
+    staticcheck:
+      # Bugs and simplifications, not matters of style (ST, QF): error texts
+      # here start with product names.
+      checks: ["all", "-ST*", "-QF*"]
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

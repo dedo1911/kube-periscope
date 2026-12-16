@@ -43,9 +43,6 @@ type sidebar struct {
 	offset     int
 	filter     textinput.Model
 	filtering  bool
-
-	lastClick time.Time
-	lastIdx   int
 }
 
 // Sidebar layout, in screen rows: y=1 border, y=2 filter, y=3 separator,

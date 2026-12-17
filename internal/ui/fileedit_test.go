@@ -86,3 +86,44 @@ func TestEditFileOfContainer(t *testing.T) {
 		t.Errorf("%v", ro.diag)
 	}
 }
+
+// A file that could not be read leaves the editor empty: writing that, even
+// with :w!, would erase it.
+func TestFailedLoadIsNotWritten(t *testing.T) {
+	m := testModel(t)
+	c := &kube.Client{Perms: &kube.Permissions{}}
+	m.client = c
+	m.openFileEditor(c, kube.FilePlace{Pod: "p", Container: "c"}, "/data/db.bin", true)
+	et := m.activeTab().(*editTab)
+	et.fileLoaded(m, []byte("bin\x00ary"), nil)
+	if et.closeWarning() != "" {
+		t.Error("nothing to lose: closing must not ask")
+	}
+	press(m, "i", "x")
+	for _, cmd := range []string{"w", "w!"} {
+		if run, _ := et.fileCommand(m, cmd); run != nil || m.overlay != nil || et.saving {
+			t.Errorf(":%s writes over a file that was not read", cmd)
+		}
+	}
+	// read again, it can be written
+	et.fileLoaded(m, []byte("text\n"), nil)
+	et.ed.SetText("other\n")
+	if run, _ := et.fileCommand(m, "w!"); run == nil {
+		t.Error("not written after a good read")
+	}
+}
+
+func TestActionsCanBeRebound(t *testing.T) {
+	m := testModel(t)
+	m.client = &kube.Client{Perms: &kube.Permissions{}}
+	m.openFiles(kube.FilePlace{Pod: "p", Container: "c"}, "p", "/", nil)
+	as := fileActions(m, kube.Row{Name: "f"})
+	for _, r := range []kube.Resource{podsResource, nodesResource, deploysRes} {
+		as = append(as, actionsFor(m, r, kube.Row{Name: "x"})...)
+	}
+	for _, a := range as {
+		if a.id != "" && a.keys[0] != "enter" && !knownCommand(a.id) {
+			t.Errorf("%s cannot be set in keys: of the configuration", a.id)
+		}
+	}
+}

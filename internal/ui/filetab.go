@@ -255,7 +255,7 @@ func (t *fileTab) hints(m *Model) []string {
 	}
 	h := []string{keyHint("⏎", "open"), keyHint("⌫", "up"), keyHint("d", "download")}
 	if !m.opts.ReadOnly {
-		h = append(h, keyHint("u", "upload"), keyHint("+", "new directory"), keyHint("ctrl+d", "delete"))
+		h = append(h, keyHint("e", "edit"), keyHint("u", "upload"), keyHint("+", "new directory"), keyHint("ctrl+d", "delete"))
 	}
 	return append(h, keyHint("/", "filter"))
 }
@@ -268,6 +268,10 @@ func fileActions(m *Model, row kube.Row) []action {
 	}
 	return []action{
 		{id: "file-open", keys: []string{"enter"}, label: "Open", run: func(m *Model, _ kube.Resource, row kube.Row) tea.Cmd { return t.enter(m, row.Name) }},
+		{id: "file-edit", keys: []string{"e"}, label: "Edit", write: true, run: func(m *Model, _ kube.Resource, row kube.Row) tea.Cmd { return t.edit(m, row.Name) }},
+		{id: "file-edit-external", keys: []string{"E"}, label: "Edit in $EDITOR", write: true, run: func(m *Model, _ kube.Resource, row kube.Row) tea.Cmd {
+			return t.editFileExternal(m, row.Name)
+		}},
 		{id: "file-download", keys: []string{"d"}, label: "Download…", run: func(m *Model, _ kube.Resource, row kube.Row) tea.Cmd { return t.askDownload(m, row.Name) }},
 		{id: "copy", keys: []string{"ctrl+y"}, label: "Copy path", run: func(m *Model, _ kube.Resource, row kube.Row) tea.Cmd {
 			full := path.Join(t.dir, row.Name)
@@ -514,11 +518,14 @@ func (m *Model) askClaimPod(ns, claim, node string) tea.Cmd {
 				defer cancel()
 				_ = c.DeletePodNow(ctx, ns, pod)
 			}
+			release := trackStarting(cleanup)
 			if err := c.WaitContainerRunning(ctx, ns, pod, "files", 2*time.Minute); err != nil {
+				release()
 				cleanups.Go(cleanup)
 				return statusMsg{"files: " + err.Error(), true}
 			}
 			return cmdMsg{fn: func(m *Model) tea.Cmd {
+				release()
 				if m.client != c {
 					cleanups.Go(cleanup)
 					return nil

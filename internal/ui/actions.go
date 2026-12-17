@@ -131,6 +131,10 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if r.Is("", "persistentvolumeclaims") {
 		as = append(as, action{id: "files", keys: []string{"F"}, label: "Files", hint: true, need: files, run: (*Model).claimFiles})
 	}
+	if hasPods(r) || dbOperatorOf(r) != nil {
+		as = append(as, action{id: "db-client", keys: []string{"Q"}, label: "Database client", write: true, hint: dbOperatorOf(r) != nil,
+			need: files, run: (*Model).dbClient})
+	}
 	if r.Is("batch", "cronjobs") {
 		as = append(as,
 			action{id: "trigger", keys: []string{"t"}, label: "Run now (create a job)", write: true, hint: true, need: need("create", jobsResource, ""), run: (*Model).triggerCronJob},

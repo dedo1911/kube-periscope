@@ -280,6 +280,65 @@ func (c *Client) Upload(ctx context.Context, p FilePlace, local, file string, pr
 	return nil
 }
 
+// writeScript replaces the content of $1 with the $2 bytes of the input. The
+// bytes go to a copy first, next to the file or else in the temporary
+// directory, so a broken connection leaves the file as it was. Then they are
+// copied into the file itself (no mv), which keeps its owner, mode and links
+// and works on a file mounted on its own. When the file's filesystem has no
+// room for them, the file is not touched; when the copy into it fails anyway,
+// the copy stays and the error names it.
+const writeScript = `umask 077
+t="$1.kscope-$$"
+(: > "$t") 2>/dev/null || t=$(mktemp 2>/dev/null) || t=
+if [ -z "$t" ]; then
+	# no place for a copy: the caller checks the size written
+	head -c "$2" > "$1" || exit
+	wc -c < "$1"
+	exit
+fi
+head -c "$2" > "$t"
+n=$(wc -c < "$t")
+if ! [ $n -eq "$2" ] 2>/dev/null; then
+	rm -f -- "$t"
+	echo "only $n of $2 bytes arrived: the file was not changed" >&2
+	exit 1
+fi
+a=$(df -Pk -- "$1" 2>/dev/null | awk 'NR == 2 { print $4 }')
+o=$(wc -c < "$1")
+case $a in
+'' | *[!0-9]*) ;;
+*)
+	if [ $((a * 1024 + o)) -lt $(($2 + 8192)) ]; then
+		rm -f -- "$t"
+		echo "no space left for $2 bytes: the file was not changed" >&2
+		exit 1
+	fi
+	;;
+esac
+if ! cat -- "$t" > "$1"; then
+	echo "the write failed and the file may be incomplete: the new content is in $t in the container" >&2
+	exit 1
+fi
+rm -f -- "$t"
+wc -c < "$1"`
+
+// WriteFile replaces the content of an existing file, keeping its owner and
+// mode.
+func (c *Client) WriteFile(ctx context.Context, p FilePlace, file string, data []byte) error {
+	if err := c.checkWrite(); err != nil {
+		return err
+	}
+	var got bytes.Buffer
+	size := strconv.Itoa(len(data))
+	if err := c.script(ctx, p, bytes.NewReader(data), &got, writeScript, file, size); err != nil {
+		return err
+	}
+	if n := strings.TrimSpace(got.String()); n != size {
+		return fmt.Errorf("only %s of %s bytes were written", n, size)
+	}
+	return nil
+}
+
 func writeTar(w io.Writer, dir string) error {
 	tw := tar.NewWriter(w)
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {

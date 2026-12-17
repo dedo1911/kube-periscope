@@ -259,3 +259,77 @@ func TestForwardEndsWithItsPod(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteFile(t *testing.T) {
+	c, dir, ctx, at := localClient(t), t.TempDir(), context.Background(), FilePlace{}
+	file := filepath.Join(dir, "it's $(x).conf")
+	os.WriteFile(file, []byte("old content, longer than the new one\n"), 0o640)
+	link := filepath.Join(dir, "link")
+	os.Symlink(file, link)
+	if err := c.WriteFile(ctx, at, link, []byte("new\tline\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(file)
+	st, _ := os.Lstat(link)
+	fst, _ := os.Stat(file)
+	if string(got) != "new\tline\r\n" || st.Mode()&fs.ModeSymlink == 0 || fst.Mode().Perm() != 0o640 {
+		t.Fatalf("%q, link %v, mode %v", got, st.Mode(), fst.Mode())
+	}
+	if err := c.WriteFile(ctx, at, file, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(file); len(got) != 0 {
+		t.Errorf("emptied: %q", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.kscope-*")); len(left) != 0 {
+		t.Errorf("copies left behind: %v", left)
+	}
+	// a directory that cannot take the copy: the copy goes to the temporary directory
+	if os.Getuid() != 0 {
+		ro := filepath.Join(dir, "ro")
+		os.Mkdir(ro, 0o755)
+		f := filepath.Join(ro, "f")
+		os.WriteFile(f, []byte("x"), 0o600)
+		os.Chmod(ro, 0o555)
+		defer os.Chmod(ro, 0o755)
+		if err := c.WriteFile(ctx, at, f, []byte("yz")); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(f); string(got) != "yz" {
+			t.Errorf("%q", got)
+		}
+	}
+	// a directory that cannot take the copy, and the input ends early: the
+	// copy goes to the temporary directory and the file stays as it was
+	if os.Getuid() != 0 {
+		f := filepath.Join(dir, "ro", "f")
+		os.Chmod(filepath.Dir(f), 0o755)
+		os.WriteFile(f, []byte("keep"), 0o600)
+		os.Chmod(filepath.Dir(f), 0o555)
+		short := &Client{exec: func(ctx context.Context, command []string, in io.Reader, out, errOut io.Writer) error {
+			command[len(command)-1] = "100"
+			return c.exec(ctx, command, in, out, errOut)
+		}}
+		if err := short.WriteFile(ctx, at, f, []byte("new")); err == nil || !strings.Contains(err.Error(), "not changed") {
+			t.Errorf("%v", err)
+		}
+		if got, _ := os.ReadFile(f); string(got) != "keep" {
+			t.Errorf("a partial write changed the file: %q", got)
+		}
+	}
+	// the input ends early: the file stays as it was
+	os.WriteFile(file, []byte("keep"), 0o600)
+	short := &Client{exec: func(ctx context.Context, command []string, in io.Reader, out, errOut io.Writer) error {
+		command[len(command)-1] = "100" // more than the bytes sent
+		return c.exec(ctx, command, in, out, errOut)
+	}}
+	if err := short.WriteFile(ctx, at, file, []byte("new")); err == nil || !strings.Contains(err.Error(), "not changed") {
+		t.Errorf("%v", err)
+	}
+	if got, _ := os.ReadFile(file); string(got) != "keep" {
+		t.Errorf("a partial write changed the file: %q", got)
+	}
+	if err := (&Client{ReadOnly: true}).WriteFile(ctx, at, file, nil); !errors.Is(err, ErrReadOnly) {
+		t.Errorf("read-only: %v", err)
+	}
+}

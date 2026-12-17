@@ -39,8 +39,12 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   shown), then delete, restart, scale, cordon or uncordon them together. The
   confirmation lists them, and a tab shows how each one went.
 - **Files** (`F` on a pod, a workload or a persistent volume claim): browse the
-  files of a container, view them, download and upload files and directories,
-  create directories and delete. A claim is read through a running container
+  files of a container, view them, edit them (`e` in the built-in editor, `E`
+  in `$EDITOR`), download and upload files and directories, create
+  directories and delete. An edited file keeps its owner, mode, tabs and line
+  endings; the changes are shown before they are written, and a file changed
+  in the container meanwhile is not overwritten without asking (`:w!`). Text
+  files up to 1 MiB can be edited. A claim is read through a running container
   that mounts it, or through a helper pod (busybox) deleted when the tab is
   closed. It uses the tools of the image (`sh`, `find`, `stat`, `tar`), so a
   distroless container cannot be browsed.
@@ -59,6 +63,20 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
 - **Shell** into containers in a tab (a real terminal emulator: colors,
   full-screen programs, mouse, 10,000 lines of scrollback), without needing
   `kubectl`.
+- **Database client** (`Q` on a pod, a workload or a database operator's
+  object, also in the *Databases* dashboard): the engine's own client in a
+  terminal tab, logged in as the administrator with the credentials the
+  container already has (environment variables, `*_FILE` files, the
+  operators' secrets and local sockets). Periscope never reads the
+  passwords: a script in the container finds them by name. PostgreSQL
+  (also TimescaleDB, PostGIS, Spilo), MySQL, MariaDB, Percona, Redis,
+  Valkey, KeyDB, Dragonfly, MongoDB, RabbitMQ (`rabbitmqctl` and
+  `rabbitmq-diagnostics`), ClickHouse, Cassandra and ScyllaDB, SQL Server,
+  CockroachDB, YugabyteDB and Neo4j. For an operator's cluster the client
+  opens on the primary. When the container has no client (distroless
+  images such as Dragonfly), Periscope offers a helper pod with the official
+  client image and the environment of the database's container; the pod is
+  deleted when the tab is closed.
 - **Debug containers** (`b`): like `kubectl debug`, an ephemeral container
   (busybox by default) is added to the pod, sharing the processes of its
   main container, and a shell opens in it; useful for distroless images.
@@ -147,7 +165,8 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   - **Databases**: CloudNativePG, Percona (MongoDB, XtraDB, MySQL), MariaDB,
     Zalando Postgres, Oracle MySQL, MongoDB Community and Dragonfly in one
     list: state, ready members, version, latest backup and failures, operator
-    objects (users, grants) that are not ready.
+    objects (users, grants) that are not ready. `Q` opens a database's
+    client.
   - **Gateway API**: gateways and listeners, routes as hostname → backend,
     routes that are not accepted or have no backends, Envoy Gateway policies
     and what they target.
@@ -332,9 +351,9 @@ Press `?` inside Periscope for the full list.
 | Sidebar | `↑↓` move · `←→` collapse/expand · `enter` open · `o` open in a new tab · `/` filter |
 | Overview & extensions | sidebar *Cluster* → Overview, Top Nodes, Top Pods · sidebar *Extensions* · `:` lists them too |
 | Metrics | `M` on a pod, workload or node · `-`/`+` time range · `T` on a node: its top pods |
-| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `i` change image · `F` files · `v` events · `r` related objects · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
+| Lists | `enter` describe (on a namespace: use it; on a CRD: list it) · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `i` change image · `F` files · `Q` database client · `v` events · `r` related objects · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
 | Marked rows | `space` mark · `ctrl+a` all · `ctrl+d` delete · `R` restart · `S` scale · `C`/`U` cordon/uncordon · `a` menu · `esc` unmark |
-| Files | `enter` open · `backspace` up · `d` download · `u` upload · `+` new directory · `ctrl+d` delete · `ctrl+y` copy the path · `r` refresh |
+| Files | `enter` open · `e` edit · `E` edit in `$EDITOR` · `backspace` up · `d` download · `u` upload · `+` new directory · `ctrl+d` delete · `ctrl+y` copy the path · `r` refresh |
 | Nodes | `C`/`U` cordon/uncordon · `D` drain · `s` root shell on the node · `T` top pods |
 | CronJobs, Secrets | cronjob: `t` run now · `S`/`U` suspend/resume · secret: `D` decoded data (`s` shows/hides the values) |
 | Kyverno | `K` on any object: its policy results · `F` on a policy: Audit ⇄ Enforce |

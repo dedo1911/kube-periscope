@@ -206,3 +206,55 @@ func TestClipboardRegister(t *testing.T) {
 		t.Errorf("yy after esc → clipboard %q", res.Clipboard)
 	}
 }
+
+func TestTabsInPlainText(t *testing.T) {
+	e := &Editor{Height: 20, Indent: 2, KeepTabs: true, TabIndent: true}
+	e.Reset("all:\n\tcc -o x\tx.c\n")
+	if got := string(e.Line(1)); got != "\tcc -o x\tx.c" {
+		t.Fatalf("tabs changed on load: %q", got)
+	}
+	keys(e, "j^")
+	if e.Cursor() != (Pos{1, 1}) {
+		t.Errorf("^ → %v", e.Cursor())
+	}
+	keys(e, "A<enter>strip x<esc>")
+	if got := string(e.Line(2)); got != "\tstrip x" {
+		t.Errorf("a new line takes the tab: %q", got)
+	}
+	keys(e, "o<tab>y<esc>")
+	if got := string(e.Line(3)); got != "\t\ty" {
+		t.Errorf("o and the tab key: %q", got)
+	}
+	keys(e, "<<")
+	if got := string(e.Line(3)); got != "\ty" {
+		t.Errorf("<< → %q", got)
+	}
+	keys(e, ">>")
+	if got := string(e.Line(3)); got != "\t\ty" {
+		t.Errorf(">> → %q", got)
+	}
+	keys(e, "A<backspace><backspace>")
+	if got := string(e.Line(3)); got != "\t" {
+		t.Errorf("backspace removes one tab: %q", got)
+	}
+	keys(e, "<esc>")
+
+	// micro keys
+	m := &Editor{Height: 20, Indent: 2, KeepTabs: true, TabIndent: true}
+	m.SetKeymap(MicroKeys)
+	m.Reset("\tx")
+	keys(m, "<end><enter>y<tab>z")
+	if got := string(m.Line(1)); got != "\ty\tz" {
+		t.Errorf("micro: %q", got)
+	}
+	keys(m, "<shift+tab>")
+	if got := string(m.Line(1)); got != "y\tz" {
+		t.Errorf("micro shift+tab: %q", got)
+	}
+
+	// YAML keeps converting tabs to spaces
+	y := New("a:\n\tb: 1")
+	if got := string(y.Line(1)); got != "  b: 1" {
+		t.Errorf("yaml: %q", got)
+	}
+}

@@ -67,6 +67,10 @@ type Editor struct {
 	Height   int // rows on screen, for ctrl+d/u/f/b and H/M/L
 	Indent   int // spaces per indent level (default 2)
 
+	// For text that is not YAML: KeepTabs leaves its tab characters alone,
+	// and with TabIndent the tab key, new lines and shifts indent with tabs.
+	KeepTabs, TabIndent bool
+
 	keymap    Keymap
 	anchor    Pos    // micro keys: where the selection starts
 	selecting bool   // micro keys: a selection from anchor to the cursor
@@ -121,7 +125,10 @@ func (e *Editor) setText(text string) {
 	text = strings.TrimSuffix(text, "\n")
 	e.lines = nil
 	for _, l := range strings.Split(text, "\n") {
-		e.lines = append(e.lines, []rune(strings.ReplaceAll(l, "\t", "  ")))
+		if !e.KeepTabs {
+			l = strings.ReplaceAll(l, "\t", "  ")
+		}
+		e.lines = append(e.lines, []rune(l))
 	}
 	e.version++
 }
@@ -322,8 +329,17 @@ func leadingSpaces(l []rune) int {
 	return n
 }
 
+// leadingBlanks counts the spaces and tabs at the start of l.
+func leadingBlanks(l []rune) int {
+	n := 0
+	for n < len(l) && (l[n] == ' ' || l[n] == '\t') {
+		n++
+	}
+	return n
+}
+
 func firstNonBlank(l []rune) int {
-	n := leadingSpaces(l)
+	n := leadingBlanks(l)
 	if n >= len(l) {
 		return max(len(l)-1, 0)
 	}
@@ -670,7 +686,7 @@ func (e *Editor) command(c string, n int, hasCount bool) Result {
 	case c == "I":
 		if e.startChange(c) {
 			e.mode = Insert
-			e.cur.Col = leadingSpaces(e.lines[row])
+			e.cur.Col = leadingBlanks(e.lines[row])
 		}
 	case c == "A":
 		if e.startChange(c) {
@@ -679,13 +695,13 @@ func (e *Editor) command(c string, n int, hasCount bool) Result {
 		}
 	case c == "o", c == "O":
 		if e.startChange(c) {
-			ind := e.newLineIndent(row, c == "o")
+			ind := e.openIndent(row, c == "o")
 			at := row + 1
 			if c == "O" {
 				at = row
 			}
-			e.lines = append(e.lines[:at], append([][]rune{[]rune(strings.Repeat(" ", ind))}, e.lines[at:]...)...)
-			e.cur = Pos{at, ind}
+			e.lines = append(e.lines[:at], append([][]rune{ind}, e.lines[at:]...)...)
+			e.cur = Pos{at, len(ind)}
 			e.mode = Insert
 			e.changed()
 		}
@@ -842,6 +858,23 @@ func (e *Editor) newLineIndent(row int, below bool) int {
 		ind += 2 // continue the item's mapping
 	}
 	return ind
+}
+
+// openIndent is the indentation of a line opened below (or above) row; with
+// TabIndent, the same blanks as row.
+func (e *Editor) openIndent(row int, below bool) []rune {
+	if e.TabIndent {
+		return append([]rune(nil), e.lines[row][:leadingBlanks(e.lines[row])]...)
+	}
+	return []rune(strings.Repeat(" ", e.newLineIndent(row, below)))
+}
+
+// tabText is what the tab key inserts.
+func (e *Editor) tabText() string {
+	if e.TabIndent {
+		return "\t"
+	}
+	return strings.Repeat(" ", e.indentUnit()-e.cur.Col%e.indentUnit())
 }
 
 // ---- motions ------------------------------------------------------------------
@@ -1351,9 +1384,9 @@ func (e *Editor) applyOp(op string, from, to Pos, linewise, inclusive bool) Resu
 		e.yankRange(from, to, linewise, inclusive)
 		if linewise {
 			if op == "c" {
-				ind := leadingSpaces(e.lines[from.Row])
-				e.lines = append(e.lines[:from.Row], append([][]rune{[]rune(strings.Repeat(" ", ind))}, e.lines[to.Row+1:]...)...)
-				e.cur = Pos{from.Row, ind}
+				ind := append([]rune(nil), e.lines[from.Row][:leadingBlanks(e.lines[from.Row])]...)
+				e.lines = append(e.lines[:from.Row], append([][]rune{ind}, e.lines[to.Row+1:]...)...)
+				e.cur = Pos{from.Row, len(ind)}
 			} else {
 				e.lines = append(e.lines[:from.Row], e.lines[to.Row+1:]...)
 				if len(e.lines) == 0 {
@@ -1380,9 +1413,14 @@ func (e *Editor) shift(row int, right bool) {
 		return
 	}
 	u := e.indentUnit()
-	if right {
+	switch {
+	case right && e.TabIndent:
+		e.lines[row] = append([]rune{'\t'}, l...)
+	case right:
 		e.lines[row] = append([]rune(strings.Repeat(" ", u)), l...)
-	} else {
+	case l[0] == '\t':
+		e.lines[row] = l[1:]
+	default:
 		k := min(leadingSpaces(l), u)
 		e.lines[row] = l[k:]
 	}
@@ -1599,11 +1637,12 @@ func (e *Editor) insertKey(k string) Result {
 		}
 		e.changed()
 	case "tab":
-		e.insertRawNoIndent(strings.Repeat(" ", e.indentUnit()-e.cur.Col%e.indentUnit()))
+		e.insertRawNoIndent(e.tabText())
 		e.changed()
 	case "shift+tab":
+		n := len(e.lines[row])
 		e.shift(row, false)
-		e.cur.Col = max(e.cur.Col-e.indentUnit(), 0)
+		e.cur.Col = max(e.cur.Col-(n-len(e.lines[row])), 0)
 		e.changed()
 	case "ctrl+w":
 		l := e.lines[row]
@@ -1619,7 +1658,7 @@ func (e *Editor) insertKey(k string) Result {
 		e.changed()
 	case "ctrl+u":
 		l := e.lines[row]
-		c := leadingSpaces(l)
+		c := leadingBlanks(l)
 		if e.cur.Col <= c {
 			c = 0
 		}
@@ -1659,15 +1698,19 @@ func (e *Editor) newline() {
 	row := e.cur.Row
 	l := e.lines[row]
 	before := append([]rune(nil), l[:e.cur.Col]...)
-	after := []rune(strings.TrimLeft(string(l[e.cur.Col:]), " "))
-	e.lines[row] = []rune(strings.TrimRight(string(before), " "))
-	ind := e.newLineIndent(row, true)
-	if strings.TrimSpace(string(before)) == "" {
-		ind = len(before) // an empty line keeps its indentation
+	blanks := " "
+	if e.TabIndent {
+		blanks = " \t"
 	}
-	nl := append([]rune(strings.Repeat(" ", ind)), after...)
+	after := []rune(strings.TrimLeft(string(l[e.cur.Col:]), blanks))
+	e.lines[row] = []rune(strings.TrimRight(string(before), blanks))
+	ind := e.openIndent(row, true)
+	if strings.TrimSpace(string(before)) == "" {
+		ind = before // an empty line keeps its indentation
+	}
+	nl := append(append([]rune(nil), ind...), after...)
 	e.lines = append(e.lines[:row+1], append([][]rune{nl}, e.lines[row+1:]...)...)
-	e.cur = Pos{row + 1, ind}
+	e.cur = Pos{row + 1, len(ind)}
 }
 
 func (e *Editor) backspace() {
@@ -1685,7 +1728,7 @@ func (e *Editor) backspace() {
 	}
 	n := 1
 	// in the indentation, remove a whole level
-	if strings.TrimSpace(string(l[:e.cur.Col])) == "" {
+	if l[e.cur.Col-1] != '\t' && strings.TrimSpace(string(l[:e.cur.Col])) == "" {
 		u := e.indentUnit()
 		n = e.cur.Col % u
 		if n == 0 {

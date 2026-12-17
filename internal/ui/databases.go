@@ -191,12 +191,22 @@ func loadDatabases(ctx context.Context, env dashEnv) ([]dashSection, error) {
 			if !s.healthy {
 				note = styleErr.Render(trunc(strings.TrimSpace(s.note), 60))
 			}
-			clusters.lines = append(clusters.lines, dashLine{
+			line := dashLine{
 				text: fmt.Sprintf("%s %-22s %-40s %-26s %-6s %-18s %s", okBad(s.healthy, map[bool]string{true: "✓", false: "✗"}[s.healthy]),
 					k.engine, trunc(nsName(it), 40), okBad(s.healthy, fmt.Sprintf("%-26s", trunc(orDash(s.state), 26))), s.replicas,
 					trunc(s.version, 18), note),
 				act: act,
-			})
+			}
+			if op := dbOperatorOf(r); op != nil {
+				ns, name := it.GetNamespace(), it.GetName()
+				line.keys = []lineKey{{"Q", "client", func(m *Model) tea.Cmd {
+					if m.client.ReadOnly {
+						return m.setStatus("Database client: "+kube.ErrReadOnly.Error(), true)
+					}
+					return m.dbClientOf(op, ns, name)
+				}}}
+			}
+			clusters.lines = append(clusters.lines, line)
 		}
 	}
 	if n == 0 && !installedDatabases(env.catalog) {

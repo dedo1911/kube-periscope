@@ -23,6 +23,12 @@ const (
 type dashLine struct {
 	text string
 	act  func(m *Model) tea.Cmd
+	keys []lineKey // more actions on the line
+}
+
+type lineKey struct {
+	key, label string
+	act        func(m *Model) tea.Cmd
 }
 
 type dashSection struct {
@@ -197,13 +203,26 @@ func (d *dashTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	case "i":
 		return true, pickRefresh(m, d)
 	default:
+		if d.cursor >= 0 && d.cursor < len(d.flat) {
+			for _, dk := range d.flat[d.cursor].keys {
+				if dk.key == k.String() {
+					return true, dk.act(m)
+				}
+			}
+		}
 		return false, nil
 	}
 	return true, nil
 }
 
 func (d *dashTab) hints(m *Model) []string {
-	return []string{keyHint("↑↓", "select"), keyHint("⏎", "open"), keyHint("r", "refresh"), keyHint("i", "auto-refresh")}
+	h := []string{keyHint("↑↓", "select"), keyHint("⏎", "open")}
+	if d.cursor >= 0 && d.cursor < len(d.flat) {
+		for _, dk := range d.flat[d.cursor].keys {
+			h = append(h, keyHint(dk.key, dk.label))
+		}
+	}
+	return append(h, keyHint("r", "refresh"), keyHint("i", "auto-refresh"))
 }
 
 func (d *dashTab) lines(m *Model, w, h int, focused bool) []string {

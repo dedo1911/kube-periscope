@@ -236,7 +236,7 @@ func (e *Editor) microKey(k string) Result {
 		e.changed()
 	case "tab", "shift+tab":
 		from, to, sel := e.selRange()
-		if !sel && k == "shift+tab" && leadingSpaces(e.lines[row]) == 0 || !e.edit(false) {
+		if !sel && k == "shift+tab" && leadingBlanks(e.lines[row]) == 0 || !e.edit(false) {
 			break
 		}
 		if sel {
@@ -248,7 +248,7 @@ func (e *Editor) microKey(k string) Result {
 			}
 			e.anchor, e.cur = Pos{from.Row, 0}, Pos{to.Row, len(e.lines[to.Row])}
 		} else if k == "tab" {
-			e.insertRawNoIndent(strings.Repeat(" ", e.indentUnit()-e.cur.Col%e.indentUnit()))
+			e.insertRawNoIndent(e.tabText())
 		} else {
 			n := len(e.lines[row])
 			e.shift(row, false)
@@ -391,7 +391,7 @@ func (e *Editor) microMove(m string, sel bool) {
 		e.cur = e.microWordRight(e.cur)
 	case "home":
 		// the first non-blank, then the start of the line
-		if n := leadingSpaces(l); e.cur.Col != n {
+		if n := leadingBlanks(l); e.cur.Col != n {
 			e.cur.Col = n
 		} else {
 			e.cur.Col = 0

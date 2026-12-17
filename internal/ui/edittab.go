@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ type editTab struct {
 	ns     string
 	name   string // "" until a new object is created
 	create bool
+	file   *fileDoc // a file of a container instead of an object
 
 	ed       *editor.Editor
 	original string
@@ -82,6 +84,10 @@ func (t *editTab) id() int { return t.tabID }
 
 func (t *editTab) title() string {
 	switch {
+	case t.file != nil && t.ed.ReadOnly:
+		return "file " + path.Base(t.file.path)
+	case t.file != nil:
+		return "edit " + path.Base(t.file.path)
 	case t.create:
 		return "new " + t.res.Kind
 	case t.ed != nil && t.ed.ReadOnly:
@@ -101,6 +107,13 @@ func (t *editTab) modeLabel() string {
 }
 
 func (t *editTab) boxTitle(m *Model) string {
+	if f := t.file; f != nil {
+		s := "File · " + f.place.Pod + "/" + f.place.Container + " · " + f.path
+		if t.modified() {
+			s += " [+]"
+		}
+		return s
+	}
 	s := t.res.Display()
 	if t.name != "" {
 		s += " · " + t.name
@@ -121,6 +134,9 @@ func (t *editTab) close() {}
 func (t *editTab) closeWarning() string {
 	if !t.modified() {
 		return ""
+	}
+	if t.file != nil {
+		return "unsaved changes to " + t.file.path
 	}
 	if t.create {
 		return "the new " + t.res.Kind + ", not created yet"
@@ -218,6 +234,9 @@ func (m *Model) duplicate(r kube.Resource, row kube.Row) tea.Cmd {
 }
 
 func (t *editTab) load(m *Model) tea.Cmd {
+	if t.file != nil {
+		return t.loadFile()
+	}
 	c, r, ns, name, id := m.client, t.res, t.ns, t.name, t.tabID
 	return func() tea.Msg {
 		ctx, cancel := contextTimeout(15 * time.Second)
@@ -371,6 +390,11 @@ func (t *editTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 // exCommand runs the ":" commands the editor hands over.
 func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
 	name, arg, _ := strings.Cut(c, " ")
+	if t.file != nil {
+		if cmd, ok := t.fileCommand(m, name); ok {
+			return cmd
+		}
+	}
 	switch name {
 	case "w", "write", "up", "update":
 		return t.saveOrDiff(m, false)
@@ -667,7 +691,13 @@ func (t *editTab) cursorPath() []string {
 	return editor.ContextAt(lines, cur.Row, col).Path
 }
 
-func (t *editTab) showDoc() { t.showDocFor(t.cursorPath()) }
+func (t *editTab) showDoc() {
+	if t.file != nil {
+		t.ed.Message = "no documentation: this is a file, not an object"
+		return
+	}
+	t.showDocFor(t.cursorPath())
+}
 
 func (t *editTab) showDocFor(path []string) {
 	if t.schema == nil {
@@ -961,7 +991,10 @@ func (t *editTab) lines(m *Model, w, h int, focused bool) []string {
 			num = edLineNo.Render(num)
 		}
 		line := ed.Line(r)
-		toks := editor.Highlight(line)
+		var toks []editor.Token
+		if t.file == nil || t.file.yaml {
+			toks = editor.Highlight(line)
+		}
 		matches := ed.Matches(r)
 		cells := make([]cellStyle, 0, textW)
 		var runes []rune
@@ -978,6 +1011,12 @@ func (t *editTab) lines(m *Model, w, h int, focused bool) []string {
 					cs.tok = tk.Kind
 					break
 				}
+			}
+			switch {
+			case ch == '\t':
+				ch, cs.tok = '→', editor.TokPunct // one cell, as the editor counts it
+			case ch < ' ' || ch == 0x7f:
+				ch, cs.tok = '·', editor.TokPunct
 			}
 			cs.unknown = unknown[r]
 			for _, mt := range matches {
@@ -1169,6 +1208,14 @@ func (t *editTab) hints(m *Model) []string {
 	h := []string{keyHint(":w", "save"), keyHint(":q", "close"), keyHint("K", "explain"), keyHint("ctrl+space", "complete"), keyHint(":check", "validate")}
 	micro := t.ed != nil && t.ed.Keymap() == editor.MicroKeys
 	switch {
+	case t.file != nil && t.ed.ReadOnly && micro:
+		h = []string{keyHint("ctrl+e edit", "edit"), keyHint("ctrl+f", "find"), keyHint("ctrl+q", "close")}
+	case t.file != nil && t.ed.ReadOnly:
+		h = []string{keyHint(":edit", "edit"), keyHint("/", "search"), keyHint(":q", "close")}
+	case t.file != nil && micro:
+		h = []string{keyHint("ctrl+s", "write"), keyHint("ctrl+q", "close"), keyHint("ctrl+e diff", "changes"), keyHint("ctrl+e e!", "reload")}
+	case t.file != nil:
+		h = []string{keyHint(":w", "write"), keyHint(":q", "close"), keyHint(":diff", "changes"), keyHint(":e!", "reload")}
 	case micro && t.ed.ReadOnly:
 		h = []string{keyHint("ctrl+e edit", "edit"), keyHint("f1", "explain"), keyHint("ctrl+f", "find"), keyHint("ctrl+q", "close")}
 	case micro:

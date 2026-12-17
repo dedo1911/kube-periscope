@@ -182,7 +182,7 @@ func TestRightClickOpensMenu(t *testing.T) {
 	for _, it := range mn.items {
 		labels = append(labels, it.label)
 		write := it.label == "Delete" || it.label == "Edit" || it.label == "Edit in $EDITOR" || it.label == "Shell" ||
-			it.label == "Duplicate…" || it.label == "Debug (ephemeral container)…"
+			it.label == "Duplicate…" || it.label == "Debug (ephemeral container)…" || it.label == "Database client"
 		if off := it.disabled(m) != ""; write != off {
 			t.Errorf("%s disabled=%v in read-only mode", it.label, off)
 		}

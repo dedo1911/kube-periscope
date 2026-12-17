@@ -3,6 +3,7 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -108,6 +109,9 @@ func TestLocalName(t *testing.T) {
 		{"x:stream", "windows", "x_stream"},
 		{"a b.txt", "windows", "a b.txt"},
 	} {
+		if runtime.GOOS == "windows" && tc.goos != "windows" {
+			continue // filepath.IsLocal follows the rules of the machine the test runs on
+		}
 		if got := localName(tc.name, tc.goos); got != tc.want {
 			t.Errorf("%s on %s: %q, want %q", tc.name, tc.goos, got, tc.want)
 		}

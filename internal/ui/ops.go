@@ -246,13 +246,16 @@ func (m *Model) nodeShell(r kube.Resource, row kube.Row) tea.Cmd {
 				defer cancel()
 				_ = c.DeletePodNow(ctx, ns, pod)
 			}
+			release := trackStarting(cleanup)
 			if err := c.WaitContainerRunning(ctx, ns, pod, "shell", 90*time.Second); err != nil {
-				go cleanup()
+				release()
+				cleanups.Go(cleanup)
 				return statusMsg{"node shell: " + err.Error(), true}
 			}
 			return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
+				release()
 				if m.client != c {
-					go cleanup()
+					cleanups.Go(cleanup)
 					return nil
 				}
 				m.addTab(newTermTabWith(m, ns, pod, "shell", kube.NodeShellCommand, "node "+node, cleanup))

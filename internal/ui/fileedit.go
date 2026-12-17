@@ -178,6 +178,12 @@ func (t *editTab) writeFile(m *Model, force, quit bool) tea.Cmd {
 	case f.client.ReadOnly:
 		t.ed.Message = kube.ErrReadOnly.Error()
 		return nil
+	case t.loadErr != nil && t.original == "":
+		t.ed.Message = "not written: the file could not be read"
+		if quit {
+			return t.closeSelf(m)
+		}
+		return nil
 	case !t.modified():
 		t.ed.Message = "no changes"
 		if quit {

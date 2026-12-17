@@ -144,7 +144,13 @@ func (t *editTab) closeWarning() string {
 	return "unsaved changes to " + strings.ToLower(t.res.Kind) + "/" + t.name
 }
 
+// modified reports unsaved changes. Nothing is when the first read failed:
+// the editor is empty because there was no text to show, and writing that
+// would erase the file.
 func (t *editTab) modified() bool {
+	if t.loadErr != nil && t.original == "" {
+		return false
+	}
 	return t.ed != nil && !t.loading && t.ed.Text() != t.original
 }
 

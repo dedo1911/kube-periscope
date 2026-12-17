@@ -220,7 +220,7 @@ func (m *Model) snapshot() {
 
 // saveState writes the state when it changed since the last write.
 func (m *Model) saveState() {
-	if m.opts.StatePath == "" || m.state == nil {
+	if m.opts.StatePath == "" || m.state == nil || m.closing {
 		return
 	}
 	m.snapshot()

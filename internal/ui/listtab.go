@@ -76,6 +76,7 @@ type listTab struct {
 	res      kube.Resource
 	ns       string
 	watcher  *kube.Watcher
+	watch    int    // counts the watches: what an older one sent is dropped
 	fieldSel string // only the objects matching it (the events of one object)
 	scope    string // what fieldSel selects, for the title ("pod/web-1")
 
@@ -170,6 +171,7 @@ func (l *listTab) retarget(m *Model, ns string) {
 	if l.watcher != nil {
 		l.watcher.Stop()
 		l.watcher = nil
+		l.watch++ // an update it was already sending is dropped
 	}
 	if !l.res.Namespaced {
 		ns = ""
@@ -180,9 +182,9 @@ func (l *listTab) retarget(m *Model, ns string) {
 	if m.client == nil {
 		return
 	}
-	id, send := l.tabID, m.send
+	id, watch, send := l.tabID, l.watch, m.send
 	l.watcher = m.client.WatchSelected(l.res, ns, l.fieldSel, func(u kube.Update) {
-		send(listUpdateMsg{tab: id, u: u})
+		send(listUpdateMsg{tab: id, watch: watch, u: u})
 	})
 }
 

@@ -80,7 +80,7 @@ func fakeClients(t *testing.T, names ...string) string {
 		script := `#!/bin/sh
 printf '%s' "$(basename "$0")"
 for a; do printf ' [%s]' "$a"; done
-for v in PGPASSWORD PGHOST MYSQL_PWD REDISCLI_AUTH VALKEYCLI_AUTH SQLCMDPASSWORD NEO4J_USERNAME NEO4J_PASSWORD NEO4J_ADDRESS; do
+for v in PGPASSWORD PGHOST MYSQL_PWD REDISCLI_AUTH VALKEYCLI_AUTH SQLCMDPASSWORD NEO4J_USERNAME NEO4J_PASSWORD NEO4J_ADDRESS CLICKHOUSE_PASSWORD; do
 	eval "x=\${$v:-}"
 	[ -n "$x" ] && printf ' %s=%s' "$v" "$x"
 done
@@ -134,7 +134,7 @@ func TestDBClientScripts(t *testing.T) {
 		{"MongoDB", "", []string{"MONGODB_DATABASE_ADMIN_USER=databaseAdmin", "MONGODB_DATABASE_ADMIN_PASSWORD=pc", "MONGODB_USER_ADMIN_PASSWORD=ua"},
 			"mongosh [--username=databaseAdmin] [--password=pc] [--authenticationDatabase=admin]"},
 		{"MongoDB", "10.0.0.8", nil, "mongosh [--host] [10.0.0.8]"},
-		{"ClickHouse", "", []string{"CLICKHOUSE_USER=u", "CLICKHOUSE_PASSWORD=-c"}, "clickhouse-client [--user=u] [--password=-c]"},
+		{"ClickHouse", "", []string{"CLICKHOUSE_USER=u", "CLICKHOUSE_PASSWORD=-c"}, "clickhouse-client [--user=u] CLICKHOUSE_PASSWORD=-c"},
 		{"Cassandra", "", []string{"CASSANDRA_PASSWORD=-k"}, "cqlsh [--username=cassandra] [--password=-k]"},
 		{"SQL Server", "", []string{"MSSQL_SA_PASSWORD=q"}, "sqlcmd [-C] [-S] [localhost] [-U] [sa] SQLCMDPASSWORD=q"},
 		{"CockroachDB", "", nil, "cockroach [sql] [--host=localhost] [--insecure]"},
@@ -157,6 +157,50 @@ func TestDBClientScripts(t *testing.T) {
 	none.Env = []string{"PATH=" + t.TempDir()}
 	if out, err := none.CombinedOutput(); err == nil || !strings.Contains(string(out), "no psql in this container") {
 		t.Errorf("without the client: %q %v", out, err)
+	}
+}
+
+// The password of cqlsh goes in a file that only its user can read, and that
+// is deleted at the end.
+func TestCqlshPasswordFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	for _, tc := range []struct{ name, help, password, rc, want string }{
+		{"4.1", "--cqlshrc --credentials", "p%w;#=1", "", "--username=cassandra --credentials=F h\n[plain_text_auth]\npassword = p%w;#=1\n"},
+		{"4.0", "--cqlshrc", "pw", "", "--username=cassandra --cqlshrc=F h\n[authentication]\npassword = pw\n"},
+		{"4.0 with a cqlshrc", "--cqlshrc", "pw", "x", "--username=cassandra --password=pw h\n"},
+		{"a space", "--credentials", "p w", "", "--username=cassandra --password=p w h\n"},
+	} {
+		bin, tmp, home := t.TempDir(), t.TempDir(), t.TempDir()
+		script := `#!/bin/sh
+[ "$1" = --help ] && { echo "` + tc.help + `"; exit; }
+echo "$*" | sed "s,=[^ ]*/[^ ]*,=F,"
+for a; do case $a in *=/*) f=${a#*=}; cat "$f"; ls -l "$f" | cut -c1-10 >&2 ;; esac; done
+exit 3
+`
+		os.WriteFile(filepath.Join(bin, "cqlsh"), []byte(script), 0o755)
+		if tc.rc != "" {
+			os.WriteFile(filepath.Join(home, ".cqlshrc"), []byte(tc.rc), 0o600)
+		}
+		// mktemp of macOS ignores TMPDIR for this form: one of the test's own
+		os.WriteFile(filepath.Join(bin, "mktemp"), []byte("#!/bin/sh\numask 077; f="+tmp+"/pw; : > $f; echo $f\n"), 0o755)
+		cmd := engine("Cassandra").Command("h")
+		c := exec.Command(cmd[0], cmd[1:]...)
+		c.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "HOME=" + home, "CASSANDRA_PASSWORD=" + tc.password}
+		var errOut strings.Builder
+		c.Stderr = &errOut
+		out, err := c.Output()
+		var exit *exec.ExitError
+		if string(out) != tc.want || !errors.As(err, &exit) || exit.ExitCode() != 3 {
+			t.Errorf("%s:\n got %q (%v)\nwant %q", tc.name, out, err, tc.want)
+		}
+		if strings.Contains(tc.want, "=F") && strings.TrimSpace(errOut.String()) != "-rw-------" {
+			t.Errorf("%s: mode %q", tc.name, errOut.String())
+		}
+		if left, _ := os.ReadDir(tmp); len(left) != 0 {
+			t.Errorf("%s: the file with the password was left behind", tc.name)
+		}
 	}
 }
 

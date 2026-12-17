@@ -254,9 +254,20 @@ func (c *Client) Upload(ctx context.Context, p FilePlace, local, file string, pr
 	}
 	if st.IsDir() {
 		pr, pw := io.Pipe()
-		go func() { pw.CloseWithError(writeTar(&counter{w: pw, add: progress}, local)) }()
-		defer pr.Close()
-		return c.script(ctx, p, pr, io.Discard, `mkdir -p -- "$1" && cd -- "$1" && tar xf -`, file)
+		sent := make(chan error, 1)
+		go func() {
+			err := writeTar(&counter{w: pw, add: progress}, local)
+			pw.CloseWithError(err)
+			sent <- err
+		}()
+		err := c.script(ctx, p, pr, io.Discard, `mkdir -p -- "$1" && cd -- "$1" && tar xf -`, file)
+		pr.Close()
+		// An error here only ends the input of the remote tar, which may
+		// take that for the end of the archive and succeed.
+		if serr := <-sent; serr != nil && !errors.Is(serr, io.ErrClosedPipe) {
+			return fmt.Errorf("only a part was uploaded: %w", serr)
+		}
+		return err
 	}
 	if !st.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", local)
@@ -267,10 +278,8 @@ func (c *Client) Upload(ctx context.Context, p FilePlace, local, file string, pr
 	}
 	defer f.Close()
 	var got bytes.Buffer
-	// head stops by itself after size bytes: it does not depend on the end
-	// of the input getting there.
 	err = c.script(ctx, p, io.TeeReader(f, &counter{w: io.Discard, add: progress}), &got,
-		`head -c "$2" > "$1" && wc -c < "$1"`, file, strconv.FormatInt(st.Size(), 10))
+		uploadScript, file, strconv.FormatInt(st.Size(), 10))
 	if err != nil {
 		return err
 	}
@@ -279,6 +288,22 @@ func (c *Client) Upload(ctx context.Context, p FilePlace, local, file string, pr
 	}
 	return nil
 }
+
+// uploadScript is writeScript for a file that may not exist yet. head stops by
+// itself after $2 bytes: it does not depend on the end of the input getting
+// there.
+const uploadScript = `if ! [ -e "$1" ]; then
+	head -c "$2" > "$1" || exit
+	n=$(wc -c < "$1")
+	if ! [ $n -eq "$2" ] 2>/dev/null; then
+		rm -f -- "$1"
+		echo "only $n of $2 bytes arrived: the file was not created" >&2
+		exit 1
+	fi
+	echo "$n"
+	exit
+fi
+` + writeScript
 
 // writeScript replaces the content of $1 with the $2 bytes of the input. The
 // bytes go to a copy first, next to the file or else in the temporary
@@ -376,7 +401,11 @@ func writeTar(w io.Writer, dir string) error {
 	if err != nil {
 		return err
 	}
-	return tw.Close()
+	// Every file was sent: the reader may stop before the end marker.
+	if err := tw.Close(); !errors.Is(err, io.ErrClosedPipe) {
+		return err
+	}
+	return nil
 }
 
 // RemoveFile deletes a file, or a directory with its contents.

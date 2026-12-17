@@ -54,7 +54,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case connectedMsg:
 		return m, m.onConnected(msg)
 	case listUpdateMsg:
-		if l, ok := m.tabByID(msg.tab).(*listTab); ok {
+		if l, ok := m.tabByID(msg.tab).(*listTab); ok && msg.watch == l.watch {
 			l.apply(msg.u)
 		}
 		return m, nil

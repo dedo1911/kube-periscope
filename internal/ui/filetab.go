@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -32,12 +33,12 @@ const previewLimit = 1 << 20
 // through a container that mounts it.
 type fileTab struct {
 	*listTab
-	client  *kube.Client
-	place   kube.FilePlace
-	label   string // tab title
-	root    string // ".." stops here
-	dir     string
-	onClose func() // run (in the background) when the tab closes
+	client *kube.Client
+	place  kube.FilePlace
+	label  string // tab title
+	root   string // ".." stops here
+	dir    string
+	helper *claimPod // the pod started for this tab, if any
 
 	files    map[string]kube.File
 	seq      int    // the listing being waited for
@@ -46,6 +47,30 @@ type fileTab struct {
 	transfer *transfer
 	ctx      context.Context
 	cancel   context.CancelFunc
+}
+
+// claimPod is a pod started to read a claim. It is deleted when the last tab
+// that uses it closes: the file list, or an editor on one of its files. Only
+// the UI's goroutine uses it.
+type claimPod struct {
+	tabs int
+	del  func()
+}
+
+func (h *claimPod) hold() *claimPod {
+	if h != nil {
+		h.tabs++
+	}
+	return h
+}
+
+func (h *claimPod) release() {
+	if h == nil {
+		return
+	}
+	if h.tabs--; h.tabs == 0 {
+		cleanups.Go(h.del)
+	}
 }
 
 // transfer is a running upload or download.
@@ -63,11 +88,11 @@ type filesMsg struct {
 	err      error
 }
 
-func (m *Model) openFiles(place kube.FilePlace, label, root string, onClose func()) tea.Cmd {
+func (m *Model) openFiles(place kube.FilePlace, label, root string, helper *claimPod) tea.Cmd {
 	l := newListTabNoWatch(m, filesRes)
 	l.extra = []button{}
 	ctx, cancel := context.WithCancel(context.Background())
-	t := &fileTab{listTab: l, client: m.client, place: place, label: label, root: root, onClose: onClose, ctx: ctx, cancel: cancel}
+	t := &fileTab{listTab: l, client: m.client, place: place, label: label, root: root, helper: helper.hold(), ctx: ctx, cancel: cancel}
 	m.applySavedSort("files", l)
 	l.toolbar = t.fileButtons
 	m.addTab(t)
@@ -95,9 +120,7 @@ func (t *fileTab) boxTitle(m *Model) string {
 
 func (t *fileTab) close() {
 	t.cancel()
-	if t.onClose != nil {
-		cleanups.Go(t.onClose)
-	}
+	t.helper.release()
 }
 
 func (t *fileTab) closeWarning() string {
@@ -319,7 +342,8 @@ func (t *fileTab) askDownload(m *Model, name string) tea.Cmd {
 	if !f.Mode.IsDir() && !f.Mode.IsRegular() && !f.IsLink() {
 		return m.setStatus(name+" is not a regular file", true)
 	}
-	def := path.Base(name)
+	base := localName(name, runtime.GOOS)
+	def := base
 	if home, err := os.UserHomeDir(); err == nil {
 		if st, err := os.Stat(filepath.Join(home, "Downloads")); err == nil && st.IsDir() {
 			def = "~/Downloads/" + def
@@ -332,7 +356,7 @@ func (t *fileTab) askDownload(m *Model, name string) tea.Cmd {
 			return m.setStatus("no file name given", true)
 		}
 		if st, err := os.Stat(local); err == nil && st.IsDir() {
-			local = filepath.Join(local, path.Base(name))
+			local = filepath.Join(local, base)
 		}
 		total := f.Size
 		if f.Mode.IsDir() || f.IsLink() {
@@ -350,6 +374,25 @@ func (t *fileTab) askDownload(m *Model, name string) tea.Cmd {
 	return nil
 }
 
+// localName is the name a file of a container gets on this machine. The
+// container is not trusted, and Windows gives a meaning to characters that
+// are allowed in the names of Linux: a\..\b is a path there.
+func localName(name, goos string) string {
+	base := path.Base(name)
+	if goos == "windows" {
+		base = strings.Map(func(r rune) rune {
+			if r < ' ' || strings.ContainsRune(`<>:"/\|?*`, r) {
+				return '_'
+			}
+			return r
+		}, base)
+	}
+	if !filepath.IsLocal(base) { // .. or a device such as NUL
+		base = "_" + base
+	}
+	return base
+}
+
 func (t *fileTab) denyWrite(m *Model) tea.Cmd {
 	return m.setStatus("files: "+kube.ErrReadOnly.Error(), true)
 }
@@ -358,7 +401,7 @@ func (t *fileTab) askUpload(m *Model) tea.Cmd {
 	if m.opts.ReadOnly {
 		return t.denyWrite(m)
 	}
-	dir := t.dir
+	dir, files := t.dir, t.files // of the directory shown now: another may be loading
 	m.overlay = newPrompt("Local file or directory to upload to "+dir+":", "", func(m *Model, v string) tea.Cmd {
 		local := expandHome(strings.TrimSpace(v))
 		st, err := os.Stat(local)
@@ -370,8 +413,11 @@ func (t *fileTab) askUpload(m *Model) tea.Cmd {
 			return m.errStatus(err)
 		}
 		name := filepath.Base(abs)
-		old, exists := t.files[name]
-		if exists && dir == t.dir && old.Mode.IsDir() != st.IsDir() {
+		if t.dir == dir {
+			files = t.files // read again meanwhile
+		}
+		old, exists := files[name]
+		if exists && old.Mode.IsDir() != st.IsDir() {
 			return m.setStatus(name+" exists there and is of another kind", true)
 		}
 		if !exists {
@@ -530,7 +576,7 @@ func (m *Model) askClaimPod(ns, claim, node string) tea.Cmd {
 					cleanups.Go(cleanup)
 					return nil
 				}
-				return m.openFiles(kube.FilePlace{Namespace: ns, Pod: pod, Container: "files"}, "pvc/"+claim, kube.ClaimPodPath, cleanup)
+				return m.openFiles(kube.FilePlace{Namespace: ns, Pod: pod, Container: "files"}, "pvc/"+claim, kube.ClaimPodPath, &claimPod{del: cleanup})
 			}}
 		})
 	})

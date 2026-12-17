@@ -45,8 +45,8 @@ k9s, and fully usable with the mouse. The binary is called `kscope`.
   endings; the changes are shown before they are written, and a file changed
   in the container meanwhile is not overwritten without asking (`:w!`). Text
   files up to 1 MiB can be edited. A claim is read through a running container
-  that mounts it, or through a helper pod (busybox) deleted when the tab is
-  closed. It uses the tools of the image (`sh`, `find`, `stat`, `tar`), so a
+  that mounts it, or through a helper pod (busybox) deleted when the tab, and
+  the editors opened from it, are closed. It uses the tools of the image (`sh`, `find`, `stat`, `tar`), so a
   distroless container cannot be browsed.
 - **Custom resources**: every CRD is discovered and listed under its API
   group; `ctrl+r` picks up CRDs installed while Periscope is running.

@@ -11,7 +11,7 @@ import (
 )
 
 func TestFileTextRoundTrip(t *testing.T) {
-	for _, in := range []string{"", "a\n", "a", "a\r\nb\r\n", "a\r\nb", "\tx\ty\n", "\n", "a\n\n"} {
+	for _, in := range []string{"", "a\n", "a", "a\r\nb\r\n", "a\r\nb", "\tx\ty\n", "\n", "a\n\n", "a\r\r\nb\r\n", "a\rb\n"} {
 		text, crlf, noEOL, err := decodeFile([]byte(in))
 		if err != nil {
 			t.Fatalf("%q: %v", in, err)

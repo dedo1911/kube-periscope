@@ -53,8 +53,8 @@ type (
 		reload  bool // only the API resources were read again
 	}
 	listUpdateMsg struct {
-		tab int
-		u   kube.Update
+		tab, watch int // the tab and which of its watches (listTab.watch)
+		u          kube.Update
 	}
 	textMsg struct {
 		tab  int
@@ -114,6 +114,7 @@ type Model struct {
 	pendingViews []string // restored views waiting for their service (Alertmanager, OpenCost)
 
 	forwards []*forward
+	closing  bool // Shutdown ran: the state was saved with the tabs still open
 
 	focus       focusArea
 	showSidebar bool
@@ -564,13 +565,24 @@ func (m *Model) openForwardsTab() {
 
 // ---- quit -----------------------------------------------------------------
 
+// Shutdown saves the state and closes every tab and port-forward, deleting the
+// helper pods. Call it again once the program has ended: it may have ended on
+// a signal or an error, or have opened something after quitting.
+func (m *Model) Shutdown() {
+	if !m.closing {
+		m.saveState()
+		m.closing = true
+	}
+	for _, t := range m.tabs {
+		t.close()
+	}
+	m.tabs, m.active = nil, 0
+	m.stopForwards()
+}
+
 func (m *Model) quit() tea.Cmd {
 	doQuit := func(m *Model) tea.Cmd {
-		m.saveState()
-		for _, t := range m.tabs {
-			t.close()
-		}
-		m.stopForwards()
+		m.Shutdown()
 		return tea.Quit
 	}
 	lost := m.wouldLose()

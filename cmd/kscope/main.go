@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -65,8 +67,17 @@ func main() {
 	if null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
 		os.Stderr = null
 	}
+	// A closed terminal window ends Periscope like a kill does, which Bubble
+	// Tea handles itself: the helper pods must not stay behind.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	go func() {
+		<-hup
+		p.Quit()
+	}()
 	_, err := p.Run()
-	ui.WaitCleanups(10 * time.Second) // node shell pods being deleted
+	m.Shutdown()
+	ui.WaitCleanups(10 * time.Second) // helper pods being deleted
 	os.Stderr = stderr
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kscope:", err)

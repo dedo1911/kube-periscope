@@ -67,7 +67,7 @@ type Editor struct {
 	Height   int // rows on screen, for ctrl+d/u/f/b and H/M/L
 	Indent   int // spaces per indent level (default 2)
 
-	// For text that is not YAML: KeepTabs leaves its tab characters alone,
+	// For text that is not YAML: KeepTabs leaves its tabs and \r alone,
 	// and with TabIndent the tab key, new lines and shifts indent with tabs.
 	KeepTabs, TabIndent bool
 
@@ -121,7 +121,9 @@ func New(text string) *Editor {
 }
 
 func (e *Editor) setText(text string) {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if !e.KeepTabs { // a file's text stays as it is: its line ends were already converted
+		text = strings.ReplaceAll(text, "\r\n", "\n")
+	}
 	text = strings.TrimSuffix(text, "\n")
 	e.lines = nil
 	for _, l := range strings.Split(text, "\n") {

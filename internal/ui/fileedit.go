@@ -375,5 +375,9 @@ func (t *fileTab) edit(m *Model, name string) tea.Cmd {
 	case !f.Mode.IsRegular() && !f.IsLink():
 		return m.setStatus(name+" is not a regular file", true)
 	}
-	return m.openFileEditor(t.client, t.place, path.Join(t.dir, name), !m.opts.ReadOnly)
+	cmd := m.openFileEditor(t.client, t.place, path.Join(t.dir, name), !m.opts.ReadOnly)
+	if et, ok := m.activeTab().(*editTab); ok && et.helper == nil {
+		et.helper = t.helper.hold() // the pod stays until the editor closes too
+	}
+	return cmd
 }

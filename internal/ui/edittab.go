@@ -27,7 +27,8 @@ type editTab struct {
 	ns     string
 	name   string // "" until a new object is created
 	create bool
-	file   *fileDoc // a file of a container instead of an object
+	file   *fileDoc  // a file of a container instead of an object
+	helper *claimPod // the pod started to reach that file, if any
 
 	ed       *editor.Editor
 	original string
@@ -129,7 +130,7 @@ func (t *editTab) boxTitle(m *Model) string {
 	return s
 }
 
-func (t *editTab) close() {}
+func (t *editTab) close() { t.helper.release() }
 
 func (t *editTab) closeWarning() string {
 	if !t.modified() {

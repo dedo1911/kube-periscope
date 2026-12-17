@@ -132,6 +132,86 @@ func TestCopyFiles(t *testing.T) {
 	}
 }
 
+// remoteClient runs commands like localClient, but like client-go it only
+// ends the command's input when reading it fails.
+func remoteClient(t *testing.T) *Client {
+	t.Helper()
+	local := localClient(t)
+	return &Client{exec: func(ctx context.Context, command []string, in io.Reader, out, errOut io.Writer) error {
+		if in == nil {
+			return local.exec(ctx, command, in, out, errOut)
+		}
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		go func() {
+			_, _ = io.Copy(pw, in)
+			pw.Close()
+		}()
+		return local.exec(ctx, command, pr, out, errOut)
+	}}
+}
+
+func TestUploadOfAnUnreadableDirectory(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	c, src, dst := remoteClient(t), t.TempDir(), filepath.Join(t.TempDir(), "dst")
+	for _, d := range []string{"a", "b", "c"} {
+		os.Mkdir(filepath.Join(src, d), 0o755)
+		os.WriteFile(filepath.Join(src, d, "f"), []byte("x"), 0o644)
+	}
+	os.Chmod(filepath.Join(src, "b"), 0)
+	err := c.Upload(t.Context(), FilePlace{}, src, dst, nil)
+	os.Chmod(filepath.Join(src, "b"), 0o755)
+	if err == nil || !strings.Contains(err.Error(), "only a part") || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("a partial upload: %v", err)
+	}
+	dst = filepath.Join(t.TempDir(), "dst") // the first one has a b that cannot be read either
+	if err := c.Upload(t.Context(), FilePlace{}, src, dst, nil); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "c", "f")); err != nil {
+		t.Error(err)
+	}
+	// the container refuses: its reason is shown, and nothing waits forever
+	os.WriteFile(filepath.Join(src, "big"), make([]byte, 1<<20), 0o644)
+	if err := c.Upload(t.Context(), FilePlace{}, src, filepath.Join(dst, "a", "f"), nil); err == nil || strings.Contains(err.Error(), "only a part") {
+		t.Errorf("over a file: %v", err)
+	}
+}
+
+func TestUploadInterrupted(t *testing.T) {
+	c, dir := localClient(t), t.TempDir()
+	short := &Client{exec: func(ctx context.Context, command []string, in io.Reader, out, errOut io.Writer) error {
+		return c.exec(ctx, command, io.LimitReader(in, 2), out, errOut) // the connection breaks
+	}}
+	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
+	os.WriteFile(src, []byte("new content"), 0o600)
+	if err := short.Upload(t.Context(), FilePlace{}, src, dst, nil); err == nil {
+		t.Error("no error")
+	}
+	if _, err := os.Stat(dst); err == nil {
+		t.Error("a partial new file was left")
+	}
+	os.WriteFile(dst, []byte("old"), 0o640)
+	if err := short.Upload(t.Context(), FilePlace{}, src, dst, nil); err == nil || !strings.Contains(err.Error(), "not changed") {
+		t.Errorf("%v", err)
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "old" {
+		t.Errorf("the file was lost: %q", got)
+	}
+	if err := c.Upload(t.Context(), FilePlace{}, src, dst, nil); err != nil {
+		t.Error(err)
+	}
+	st, _ := os.Stat(dst)
+	if got, _ := os.ReadFile(dst); string(got) != "new content" || st.Mode().Perm() != 0o640 {
+		t.Errorf("%q %v", got, st.Mode())
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "*.kscope-*")); len(left) != 0 {
+		t.Errorf("copies left behind: %v", left)
+	}
+}
+
 func TestExtractTarStaysInside(t *testing.T) {
 	for _, name := range []string{"../evil", "/abs", "a/../../evil"} {
 		var b bytes.Buffer

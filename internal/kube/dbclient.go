@@ -99,15 +99,43 @@ p=$(v CLICKHOUSE_PASSWORD)
 [ -z "$p" ] && p=$(v CLICKHOUSE_ADMIN_PASSWORD)
 [ -n "$h" ] && set -- --host "$h"
 [ -n "$u" ] && set -- "$@" --user="$u"
-[ -n "$p" ] && set -- "$@" --password="$p"
+[ -n "$p" ] && export CLICKHOUSE_PASSWORD="$p"
 exec "$c" "$@"`},
 	{Name: "Cassandra", match: []string{"cassandra", "cass-management-api", "scylla"}, clients: []string{"cqlsh"}, image: "cassandra:5", script: `
 u=${CASSANDRA_USER:-${SCYLLADB_USER:-cassandra}}
 p=$(v CASSANDRA_PASSWORD)
 [ -z "$p" ] && p=$(v SCYLLADB_PASSWORD)
-[ -n "$p" ] && set -- --username="$u" --password="$p"
+f=
+if [ -n "$p" ]; then
+	set -- --username="$u"
+	# cqlsh takes the password from a file or as an argument, which other
+	# processes can see: from a file, unless its format would change it.
+	# cqlsh 4.1 has a credentials file, older ones only cqlshrc.
+	o=
+	case $p in
+	*[[:space:]]*) ;;
+	*)
+		case $("$c" --help 2>/dev/null) in
+		*--credentials*) o=--credentials s=plain_text_auth ;;
+		*--cqlshrc*) [ -e ~/.cassandra/cqlshrc ] || [ -e ~/.cqlshrc ] || { o=--cqlshrc s=authentication; } ;;
+		esac
+		;;
+	esac
+	if [ -n "$o" ] && f=$(mktemp 2>/dev/null) && printf '[%s]\npassword = %s\n' "$s" "$p" > "$f"; then
+		set -- "$@" "$o=$f"
+	else
+		[ -n "$f" ] && rm -f -- "$f"
+		f=
+		set -- "$@" --password="$p"
+	fi
+fi
 [ -n "$h" ] && set -- "$@" "$h"
-exec "$c" "$@"`},
+[ -n "$f" ] || exec "$c" "$@"
+# not exec: the file is deleted when cqlsh ends
+trap 'rm -f -- "$f"' EXIT
+trap 'exit 1' HUP TERM
+trap : INT
+"$c" "$@"`},
 	{Name: "SQL Server", match: []string{"mssql", "azure-sql-edge"}, clients: []string{"sqlcmd", "/opt/mssql-tools18/bin/sqlcmd", "/opt/mssql-tools/bin/sqlcmd"},
 		image: "mcr.microsoft.com/mssql/server:2022-latest", script: `
 p=$(v MSSQL_SA_PASSWORD)

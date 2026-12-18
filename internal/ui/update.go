@@ -105,8 +105,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case extDetectedMsg:
 		if msg.client == m.client {
 			m.alertmanager, m.opencost, m.linstor = msg.alertmanager, msg.opencost, msg.linstor
+			m.loki = msg.loki
 			m.sidebar.setExtensions(m.extensionViews())
-			return m, m.openPendingViews()
+			cmd := m.openPendingViews()
+			if msg.lokiErr != nil {
+				cmd = tea.Batch(cmd, m.setStatus("past logs: "+msg.lokiErr.Error(), true))
+			}
+			return m, cmd
 		}
 		return m, nil
 	case dashMsg:

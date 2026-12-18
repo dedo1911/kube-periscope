@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/dedo1911/kube-periscope/internal/kube"
+	"github.com/dedo1911/kube-periscope/internal/loki"
 )
 
 // extension is a well-known add-on with its own view.
@@ -111,6 +112,8 @@ type extDetectedMsg struct {
 	alertmanager *kube.ServiceRef
 	opencost     *kube.ServiceRef
 	linstor      *kube.ServiceRef
+	loki         *loki.Client
+	lokiErr      error
 }
 
 // detectServices looks for the services of Alertmanager, OpenCost and
@@ -120,6 +123,7 @@ func (m *Model) detectServices() tea.Cmd {
 	if c == nil {
 		return nil
 	}
+	lc := m.cfg.Loki
 	return func() tea.Msg {
 		ctx, cancel := contextTimeout(15 * time.Second)
 		defer cancel()
@@ -133,6 +137,7 @@ func (m *Model) detectServices() tea.Cmd {
 		if ls, ok := discoverLinstor(ctx, c); ok {
 			msg.linstor = &ls
 		}
+		msg.loki, msg.lokiErr = loki.Discover(ctx, c, loki.Options{Service: lc.Service, Tenant: lc.Tenant, Labels: lc.Labels})
 		return msg
 	}
 }
@@ -338,7 +343,7 @@ func (m *Model) fluxPatch(r kube.Resource, row kube.Row, verb string) tea.Cmd {
 	if verb == "reconcile" {
 		return do(m)
 	}
-	m.overlay = newConfirm(strings.ToUpper(verb[:1])+verb[1:]+" "+objName(r, row)+"?", strings.ToUpper(verb[:1])+verb[1:], do)
+	m.ask(row.Name, strings.ToUpper(verb[:1])+verb[1:]+" "+objName(r, row)+"?", strings.ToUpper(verb[:1])+verb[1:], do)
 	return nil
 }
 
@@ -561,7 +566,7 @@ func (m *Model) kedaPause(r kube.Resource, row kube.Row, pause bool) tea.Cmd {
 		patch = fmt.Sprintf(`{"metadata":{"annotations":{%q:null}}}`, kedaPaused)
 		verb = "Resume"
 	}
-	m.overlay = newConfirm(verb+" autoscaling of "+objName(r, row)+"?", verb, func(m *Model) tea.Cmd {
+	m.ask(row.Name, verb+" autoscaling of "+objName(r, row)+"?", verb, func(m *Model) tea.Cmd {
 		return func() tea.Msg {
 			ctx, cancel := contextTimeout(15 * time.Second)
 			defer cancel()

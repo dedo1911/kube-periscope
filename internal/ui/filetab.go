@@ -242,7 +242,7 @@ func (t *fileTab) fileButtons(m *Model) []button {
 		{label: "↑ up", act: func(*Model) tea.Cmd { return t.up() }},
 		{label: "↻ refresh", act: func(*Model) tea.Cmd { return t.open(t.dir) }},
 	}
-	if !m.opts.ReadOnly {
+	if !m.readOnly() {
 		bs = append(bs, button{label: "upload…", act: t.askUpload}, button{label: "+ directory", act: t.askMakeDir})
 	}
 	if t.transfer != nil {
@@ -277,7 +277,7 @@ func (t *fileTab) hints(m *Model) []string {
 		return t.listTab.hints(m)
 	}
 	h := []string{keyHint("⏎", "open"), keyHint("⌫", "up"), keyHint("d", "download")}
-	if !m.opts.ReadOnly {
+	if !m.readOnly() {
 		h = append(h, keyHint("e", "edit"), keyHint("u", "upload"), keyHint("+", "new directory"), keyHint("ctrl+d", "delete"))
 	}
 	return append(h, keyHint("/", "filter"))
@@ -398,7 +398,7 @@ func (t *fileTab) denyWrite(m *Model) tea.Cmd {
 }
 
 func (t *fileTab) askUpload(m *Model) tea.Cmd {
-	if m.opts.ReadOnly {
+	if m.readOnly() {
 		return t.denyWrite(m)
 	}
 	dir, files := t.dir, t.files // of the directory shown now: another may be loading
@@ -444,7 +444,7 @@ func (t *fileTab) upload(m *Model, local, full string, st fs.FileInfo) tea.Cmd {
 }
 
 func (t *fileTab) askMakeDir(m *Model) tea.Cmd {
-	if m.opts.ReadOnly {
+	if m.readOnly() {
 		return t.denyWrite(m)
 	}
 	dir := t.dir
@@ -466,7 +466,7 @@ func (t *fileTab) askRemove(m *Model, name string) tea.Cmd {
 	if t.files[name].Mode.IsDir() {
 		what += " and everything in it"
 	}
-	m.overlay = newConfirm("Delete "+what+"\nfrom "+t.place.Pod+"/"+t.place.Container+"?\nThis cannot be undone.", "Delete", func(m *Model) tea.Cmd {
+	m.ask(name, "Delete "+what+"\nfrom "+t.place.Pod+"/"+t.place.Container+"?\nThis cannot be undone.", "Delete", func(m *Model) tea.Cmd {
 		return t.start(m, "deleting "+name, 0, func(ctx context.Context, _ *transfer) (string, error) {
 			return full + " deleted", t.client.RemoveFile(ctx, t.place, full)
 		})

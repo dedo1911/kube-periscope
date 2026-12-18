@@ -530,7 +530,7 @@ func (m *Model) togglePolicyMode(r kube.Resource, row kube.Row) tea.Cmd {
 			} else {
 				msg += "\nViolations will only be reported, no longer blocked."
 			}
-			m.overlay = newConfirm(msg, "Switch to "+next, func(m *Model) tea.Cmd {
+			m.ask(row.Name, msg, "Switch to "+next, func(m *Model) tea.Cmd {
 				return func() tea.Msg {
 					ctx, cancel := contextTimeout(15 * time.Second)
 					defer cancel()

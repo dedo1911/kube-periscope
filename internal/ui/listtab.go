@@ -529,7 +529,7 @@ func (l *listTab) hints(m *Model) []string {
 		}
 	}
 	h = append(h, keyHint("/", "filter"), keyHint("space", "mark"), keyHint("w", "wide"))
-	if l.extra == nil && l.res.Can("create") && !m.opts.ReadOnly {
+	if l.extra == nil && l.res.Can("create") && !m.readOnly() {
 		h = append(h, keyHint("N", "new"))
 	}
 	if l.maxX > 0 {
@@ -600,7 +600,7 @@ func (l *listTab) lines(m *Model, w, h int, focused bool) []string {
 		{label: "wide", on: l.wide, act: func(m *Model) tea.Cmd { l.toggleWide(m); return nil }},
 		{label: "actions ▾", act: func(m *Model) tea.Cmd { return m.openActionMenu(l, -1, -1) }},
 	}...)
-	if l.extra == nil && l.res.Can("create") && !m.opts.ReadOnly {
+	if l.extra == nil && l.res.Can("create") && !m.readOnly() {
 		l.buttons = append(l.buttons, button{label: "+ new", act: func(m *Model) tea.Cmd { return m.newResource(l.res) }})
 	}
 	if l.toolbar != nil {

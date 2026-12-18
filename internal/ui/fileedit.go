@@ -267,7 +267,7 @@ func (t *editTab) fileWritten(m *Model, text string, data []byte, err error, qui
 // editFileExternal opens a copy of a file in the user's editor and writes it
 // back when the editor exits with changes.
 func (t *fileTab) editFileExternal(m *Model, name string) tea.Cmd {
-	if m.opts.ReadOnly {
+	if m.readOnly() {
 		return t.denyWrite(m)
 	}
 	if f, ok := t.files[name]; !ok || !f.Mode.IsRegular() && !f.IsLink() {
@@ -375,7 +375,7 @@ func (t *fileTab) edit(m *Model, name string) tea.Cmd {
 	case !f.Mode.IsRegular() && !f.IsLink():
 		return m.setStatus(name+" is not a regular file", true)
 	}
-	cmd := m.openFileEditor(t.client, t.place, path.Join(t.dir, name), !m.opts.ReadOnly)
+	cmd := m.openFileEditor(t.client, t.place, path.Join(t.dir, name), !m.readOnly())
 	if et, ok := m.activeTab().(*editTab); ok && et.helper == nil {
 		et.helper = t.helper.hold() // the pod stays until the editor closes too
 	}

@@ -180,8 +180,9 @@ func (m *Model) runBulk(l *listTab, id string) tea.Cmd {
 func (m *Model) confirmBulk(l *listTab, b bulkAction, rows []kube.Row) {
 	r, c := l.res, m.client
 	what := fmt.Sprintf("%d %s", len(rows), strings.ToLower(r.Display()))
+	typed := what // what to type where the context asks for a name
 	if len(rows) == 1 {
-		what = objName(r, rows[0])
+		what, typed = objName(r, rows[0]), rows[0].Name
 	}
 	msg := b.verb + " " + what + "?"
 	for i, row := range rows {
@@ -194,7 +195,7 @@ func (m *Model) confirmBulk(l *listTab, b bulkAction, rows []kube.Row) {
 	if b.note != "" {
 		msg += "\n" + b.note
 	}
-	m.overlay = newConfirm(msg, strings.Fields(b.verb)[0], func(m *Model) tea.Cmd {
+	m.ask(typed, msg, strings.Fields(b.verb)[0], func(m *Model) tea.Cmd {
 		if m.client != c {
 			return nil
 		}

@@ -42,6 +42,9 @@ func defaultActionLabel(r kube.Resource) string {
 	case isArgoApp(r), isFiles(r):
 		return "open"
 	}
+	if r.HasPods() {
+		return "overview"
+	}
 	return "describe"
 }
 
@@ -84,7 +87,11 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 			return m.openCRDInstances(row.Name)
 		}})
 	}
-	as = append(as,
+	overview := action{id: "overview", keys: []string{"V"}, label: "Overview", run: (*Model).openObjectOverview}
+	if r.HasPods() {
+		overview.keys = []string{"enter", "V"}
+	}
+	as = append(as, overview,
 		action{id: "describe", keys: []string{"d"}, label: "Describe", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 			return m.openText(kindDescribe, r, row)
 		}},
@@ -93,12 +100,16 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 		}},
 	)
 	if r.Is("", "secrets") {
-		as = append(as, action{id: "decode", keys: []string{"D"}, label: "Decoded data", hint: true, need: need("get", r, ""), run: (*Model).openSecret})
+		as = append(as, action{id: "decode", keys: []string{"D"}, label: "Decoded data", hint: true, need: need("get", r, ""), run: (*Model).openSecret},
+			action{id: "edit-decoded", keys: []string{"M"}, label: "Edit decoded data", write: true, need: patch, run: (*Model).openSecretEditor})
 	}
 	as = append(as,
 		action{id: "events", keys: []string{"v"}, label: "Events", need: need("list", eventsResource, ""), run: (*Model).openEvents},
 		action{id: "related", keys: []string{"r"}, label: "Related objects", run: (*Model).openRelated},
 	)
+	if r.Is("", "serviceaccounts") {
+		as = append(as, action{id: "permissions", keys: []string{"p"}, label: "Permissions (RBAC)", hint: true, run: (*Model).serviceAccountAccess})
+	}
 	if hasPolicyReports(m.catalog) && !isKyvernoPolicy(r) && !r.Is("", "events") {
 		as = append(as, action{id: "policy-reports", keys: []string{"K"}, label: "Policy results (Kyverno)", run: (*Model).openPolicyResults})
 	}
@@ -120,6 +131,9 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 			action{id: "debug", keys: []string{"b"}, label: "Debug (ephemeral container)…", write: true,
 				need: append(need("patch", podsResource, "ephemeralcontainers"), kube.AccessFor("create", podsResource, "exec", ns)), run: (*Model).debugPod},
 		)
+	}
+	if m.loki != nil && (r.Is("", "namespaces") || r.Is("batch", "cronjobs") || hasPods(r) && !r.Is("", "services")) {
+		as = append(as, action{id: "past-logs", keys: []string{"L"}, label: "Past logs (Loki)", run: (*Model).openPastLogs})
 	}
 	if r.Is("", "pods") || r.Is("", "services") || workloadsWithPods[r.ID()] && !r.Is("batch", "jobs") {
 		as = append(as, action{id: "port-forward", keys: []string{"f"}, label: "Port forward…", need: need("create", podsResource, "portforward"), run: (*Model).portForward})
@@ -199,6 +213,12 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if r.Restartable() {
 		as = append(as, action{id: "restart", keys: []string{"R"}, label: "Restart (rollout)", write: true, need: patch, run: (*Model).restart})
 	}
+	if r.Is("apps", "deployments") {
+		as = append(as, action{id: "pause", keys: []string{"z"}, label: "Pause / resume the rollouts…", write: true, need: patch, run: (*Model).togglePause})
+	}
+	if r.Is("", "persistentvolumeclaims") {
+		as = append(as, action{id: "resize", keys: []string{"S"}, label: "Resize…", write: true, hint: true, need: patch, run: (*Model).resizeClaim})
+	}
 	if r.HasImages() {
 		as = append(as, action{id: "set-image", keys: []string{"i"}, label: "Change image…", write: true, need: patch, run: (*Model).changeImage})
 	}
@@ -223,6 +243,9 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	as = append(as, action{id: "copy", keys: []string{"ctrl+y"}, label: "Copy name", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 		return m.copyText(row.Name, "name "+row.Name)
 	}})
+	if r.Is("", "pods") {
+		as = append(as, action{id: "force-delete", keys: []string{""}, label: "Force delete…", write: true, need: need("delete", r, ""), run: (*Model).forceDelete})
+	}
 	if r.Can("delete") {
 		as = append(as, action{id: "delete", keys: []string{"ctrl+d", "delete"}, label: "Delete", write: true, hint: true, need: need("delete", r, ""), run: (*Model).askDelete})
 	}
@@ -321,7 +344,7 @@ func (m *Model) defaultAction(r kube.Resource, row kube.Row) tea.Cmd {
 	if a := findAction(m, r, row, "enter"); a != nil {
 		return m.runAction(*a, r, row)
 	}
-	return m.openText(kindDescribe, r, row)
+	return m.openRow(r, row)
 }
 
 // ---- views ---------------------------------------------------------------
@@ -402,7 +425,7 @@ func defaultContainer(cs []kube.Container) string {
 func (m *Model) openLogs(r kube.Resource, row kube.Row) tea.Cmd {
 	ns := row.Namespace
 	for i, t := range m.tabs {
-		if lt, ok := t.(*logTab); ok && lt.ns == ns && lt.name == row.Name &&
+		if lt, ok := t.(*logTab); ok && lt.ns == ns && lt.name == row.Name && !lt.past &&
 			(lt.owner == nil) == r.Is("", "pods") && (lt.owner == nil || lt.owner.ID() == r.ID()) {
 			m.active = i
 			m.focus = focusMain
@@ -586,8 +609,11 @@ func (m *Model) reviewEdit(msg editDoneMsg, edited string) tea.Cmd {
 		}
 		return statusMsg{fmt.Sprintf("%s/%s updated", strings.ToLower(msg.res.Kind), msg.name), false}
 	}
+	named := func(m *Model) tea.Cmd {
+		return m.typeName(msg.name, "Apply the changes to "+strings.ToLower(msg.res.Kind)+"/"+msg.name, func(*Model) tea.Cmd { return apply })
+	}
 	if !review {
-		return apply
+		return named(m)
 	}
 	return func() tea.Msg {
 		ctx, cancel := contextTimeout(30 * time.Second)
@@ -605,7 +631,7 @@ func (m *Model) reviewEdit(msg editDoneMsg, edited string) tea.Cmd {
 			return statusMsg{"no differences with the live object", false}
 		}
 		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
-			m.overlay = newDiffView("Apply these changes to "+strings.ToLower(msg.res.Kind)+"/"+msg.name+"?", d, func(m *Model) tea.Cmd { return apply })
+			m.overlay = newDiffView("Apply these changes to "+strings.ToLower(msg.res.Kind)+"/"+msg.name+"?", d, named)
 			return nil
 		}}
 	}
@@ -636,14 +662,16 @@ func (m *Model) scale(r kube.Resource, row kube.Row) tea.Cmd {
 				if err != nil || n < 0 {
 					return m.setStatus("invalid number of replicas: "+v, true)
 				}
-				return func() tea.Msg {
-					ctx, cancel := contextTimeout(15 * time.Second)
-					defer cancel()
-					if err := c.Scale(ctx, r, row.Namespace, row.Name, n); err != nil {
-						return statusMsg{err.Error(), true}
+				return m.typeName(row.Name, fmt.Sprintf("Scale %s to %d", objName(r, row), n), func(*Model) tea.Cmd {
+					return func() tea.Msg {
+						ctx, cancel := contextTimeout(15 * time.Second)
+						defer cancel()
+						if err := c.Scale(ctx, r, row.Namespace, row.Name, n); err != nil {
+							return statusMsg{err.Error(), true}
+						}
+						return statusMsg{fmt.Sprintf("%s scaled to %d", objName(r, row), n), false}
 					}
-					return statusMsg{fmt.Sprintf("%s scaled to %d", objName(r, row), n), false}
-				}
+				})
 			})
 			return nil
 		}}
@@ -652,7 +680,7 @@ func (m *Model) scale(r kube.Resource, row kube.Row) tea.Cmd {
 
 func (m *Model) restart(r kube.Resource, row kube.Row) tea.Cmd {
 	c := m.client
-	m.overlay = newConfirm("Restart "+objName(r, row)+"?\nIts pods are replaced with a rolling update.", "Restart", func(m *Model) tea.Cmd {
+	m.ask(row.Name, "Restart "+objName(r, row)+"?\nIts pods are replaced with a rolling update.", "Restart", func(m *Model) tea.Cmd {
 		return func() tea.Msg {
 			ctx, cancel := contextTimeout(15 * time.Second)
 			defer cancel()
@@ -667,7 +695,7 @@ func (m *Model) restart(r kube.Resource, row kube.Row) tea.Cmd {
 
 func (m *Model) askDelete(r kube.Resource, row kube.Row) tea.Cmd {
 	c := m.client
-	m.overlay = newConfirm("Delete "+objName(r, row)+"?\nThis cannot be undone.", "Delete", func(m *Model) tea.Cmd {
+	m.ask(row.Name, "Delete "+objName(r, row)+"?\nThis cannot be undone.", "Delete", func(m *Model) tea.Cmd {
 		return func() tea.Msg {
 			ctx, cancel := contextTimeout(15 * time.Second)
 			defer cancel()

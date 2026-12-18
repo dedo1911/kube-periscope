@@ -28,6 +28,27 @@ func (c *Client) ServiceGet(ctx context.Context, s ServiceRef, path string, para
 	return c.Core.CoreV1().Services(s.Namespace).ProxyGet(scheme, s.Name, s.Port, path, params).DoRaw(ctx)
 }
 
+// ServiceGetWith is ServiceGet with request headers. What the service answers
+// to a request it refuses is in the error.
+func (c *Client) ServiceGetWith(ctx context.Context, s ServiceRef, path string, params, headers map[string]string) ([]byte, error) {
+	name := s.Name + ":" + s.Port
+	if s.Scheme != "" {
+		name = s.Scheme + ":" + name
+	}
+	req := c.Core.CoreV1().RESTClient().Get().Namespace(s.Namespace).Resource("services").SubResource("proxy").Name(name).Suffix(path)
+	for k, v := range params {
+		req = req.Param(k, v)
+	}
+	for k, v := range headers {
+		req = req.SetHeader(k, v)
+	}
+	raw, err := req.DoRaw(ctx)
+	if msg := FirstLine(strings.TrimSpace(string(raw))); err != nil && msg != "" && len(msg) < 500 && !strings.HasPrefix(msg, "<") {
+		return nil, fmt.Errorf("%s: %s", s, msg)
+	}
+	return raw, err
+}
+
 // FindService returns the first service (in all namespaces) for which match
 // returns a port. It returns false when nothing matches or services cannot
 // be listed.

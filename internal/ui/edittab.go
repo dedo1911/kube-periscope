@@ -30,6 +30,9 @@ type editTab struct {
 	file   *fileDoc  // a file of a container instead of an object
 	helper *claimPod // the pod started to reach that file, if any
 
+	decoded bool            // the decoded values of a secret instead of an object
+	secret  *kube.SecretDoc // them, as last read
+
 	ed       *editor.Editor
 	original string
 	loading  bool
@@ -39,6 +42,7 @@ type editTab struct {
 	schemaErr error
 
 	saving bool
+	named  bool     // the name was typed to confirm (protected contexts)
 	diag   []string // errors (or the result) of the last save/check
 	diagOK bool
 
@@ -89,6 +93,8 @@ func (t *editTab) title() string {
 		return "file " + path.Base(t.file.path)
 	case t.file != nil:
 		return "edit " + path.Base(t.file.path)
+	case t.decoded:
+		return "values " + t.name
 	case t.create:
 		return "new " + t.res.Kind
 	case t.ed != nil && t.ed.ReadOnly:
@@ -114,6 +120,9 @@ func (t *editTab) boxTitle(m *Model) string {
 			s += " [+]"
 		}
 		return s
+	}
+	if t.decoded {
+		return t.secretTitle()
 	}
 	s := t.res.Display()
 	if t.name != "" {
@@ -174,7 +183,7 @@ func (m *Model) openEditor(r kube.Resource, row kube.Row, editable bool) tea.Cmd
 		editable = false
 	}
 	for i, tb := range m.tabs {
-		if t, ok := tb.(*editTab); ok && !t.create && t.res.ID() == r.ID() && t.ns == row.Namespace && t.name == row.Name {
+		if t, ok := tb.(*editTab); ok && !t.create && !t.decoded && t.res.ID() == r.ID() && t.ns == row.Namespace && t.name == row.Name {
 			m.active, m.focus = i, focusMain
 			if editable && t.ed.ReadOnly {
 				t.ed.ReadOnly = false
@@ -402,6 +411,11 @@ func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
 			return cmd
 		}
 	}
+	if t.decoded {
+		if cmd, ok := t.secretCommand(m, name); ok {
+			return cmd
+		}
+	}
 	switch name {
 	case "w", "write", "up", "update":
 		return t.saveOrDiff(m, false)
@@ -522,6 +536,13 @@ func (t *editTab) save(m *Model, dryRun, quit bool) tea.Cmd {
 			return t.closeSelf(m)
 		}
 		return nil
+	}
+	if !dryRun && !t.create && !t.named && m.cfg.contextRule(m.contextName()).ConfirmName {
+		return m.typeName(t.name, "Apply the changes to "+strings.ToLower(t.res.Kind)+"/"+t.name, func(m *Model) tea.Cmd {
+			t.named = true
+			defer func() { t.named = false }()
+			return t.save(m, false, quit)
+		})
 	}
 	t.saving = true
 	c, r, ns, text, create, id := m.client, t.res, t.ns, t.ed.Text(), t.create, t.tabID
@@ -701,6 +722,10 @@ func (t *editTab) cursorPath() []string {
 func (t *editTab) showDoc() {
 	if t.file != nil {
 		t.ed.Message = "no documentation: this is a file, not an object"
+		return
+	}
+	if t.decoded {
+		t.ed.Message = "one key: value per line, the values as plain text"
 		return
 	}
 	t.showDocFor(t.cursorPath())
@@ -1223,6 +1248,8 @@ func (t *editTab) hints(m *Model) []string {
 		h = []string{keyHint("ctrl+s", "write"), keyHint("ctrl+q", "close"), keyHint("ctrl+e diff", "changes"), keyHint("ctrl+e e!", "reload")}
 	case t.file != nil:
 		h = []string{keyHint(":w", "write"), keyHint(":q", "close"), keyHint(":diff", "changes"), keyHint(":e!", "reload")}
+	case t.decoded:
+		h = t.secretHints()
 	case micro && t.ed.ReadOnly:
 		h = []string{keyHint("ctrl+e edit", "edit"), keyHint("f1", "explain"), keyHint("ctrl+f", "find"), keyHint("ctrl+q", "close")}
 	case micro:

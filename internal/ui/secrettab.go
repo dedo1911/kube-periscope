@@ -155,7 +155,7 @@ func (t *secretTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		}
 		return true, m.copyText(t.plainValues(), "decoded data of "+t.name)
 	case "e":
-		return true, m.openEditor(t.res, t.row(), true)
+		return true, m.openSecretEditor(t.res, t.row())
 	case "y":
 		return true, m.openEditor(t.res, t.row(), false)
 	case "a", "m":
@@ -173,7 +173,7 @@ func (t *secretTab) hints(m *Model) []string {
 		show = "hide values"
 	}
 	return []string{keyHint("s", show), keyHint("ctrl+y", "copy"), keyHint("/", "search"), keyHint("w", "wrap"),
-		keyHint("r", "reload"), keyHint("e", "edit"), keyHint("a", "actions")}
+		keyHint("r", "reload"), keyHint("e", "edit values"), keyHint("a", "actions")}
 }
 
 func (t *secretTab) lines(m *Model, w, h int, focused bool) []string {
@@ -189,6 +189,7 @@ func (t *secretTab) lines(m *Model, w, h int, focused bool) []string {
 			}
 			return m.copyText(t.plainValues(), "decoded data of "+t.name)
 		}},
+		{label: "✎ edit values", act: func(m *Model) tea.Cmd { return m.openSecretEditor(t.res, t.row()) }},
 		{label: "↻ reload", act: func(m *Model) tea.Cmd { return t.load(m) }},
 		{label: "wrap", on: t.v.wrap, act: func(m *Model) tea.Cmd { t.v.wrap = !t.v.wrap; t.v.xoff = 0; return nil }},
 		{label: "actions ▾", act: func(m *Model) tea.Cmd { return m.openActionMenuFor(t.res, t.row(), -1, -1) }},

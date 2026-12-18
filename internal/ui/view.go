@@ -56,6 +56,7 @@ func (m *Model) View() string {
 func (m *Model) topBar() string {
 	var b strings.Builder
 	x := 0
+	styleTop, styleTopName := m.topStyles() // in the color of the context
 	add := func(s string) (int, int) {
 		b.WriteString(s)
 		start := x
@@ -81,7 +82,7 @@ func (m *Model) topBar() string {
 	add(styleTop.Render(" "))
 	a, z = add(styleTopItem.Render(" namespace: " + m.nsLabel() + " ▾ "))
 	m.nsX = [2]int{a, z}
-	if m.opts.ReadOnly {
+	if m.readOnly() {
 		add(styleTop.Render(" "))
 		add(styleRO.Render(" READ-ONLY "))
 	}

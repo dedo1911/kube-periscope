@@ -43,6 +43,9 @@ func tabMode(t tab) string {
 	case *metricsTab:
 		return "METRICS"
 	case *dashTab:
+		if t.obj != nil {
+			return "OVERVIEW"
+		}
 		return "DASHBOARD"
 	case *helmTab:
 		return "HELM"

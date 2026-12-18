@@ -1,0 +1,278 @@
+package kube
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// Subject is who RBAC grants something to.
+type Subject struct {
+	Kind      string // User, Group or ServiceAccount
+	Namespace string // of a ServiceAccount
+	Name      string
+}
+
+func (s Subject) String() string {
+	if s.Kind == "ServiceAccount" {
+		return s.Kind + " " + s.Namespace + "/" + s.Name
+	}
+	return s.Kind + " " + s.Name
+}
+
+// groups are the groups every service account is in.
+func (s Subject) groups() []string {
+	if s.Kind == "ServiceAccount" {
+		return []string{"system:serviceaccounts", "system:serviceaccounts:" + s.Namespace, "system:authenticated"}
+	}
+	if s.Kind == "User" && s.Name != "system:anonymous" {
+		return []string{"system:authenticated"}
+	}
+	return nil
+}
+
+// Grant is a role given to a subject by a binding.
+type Grant struct {
+	Subject   Subject
+	Namespace string // where it applies, "": everywhere
+	Role      string // "ClusterRole admin"
+	Binding   string // "RoleBinding team-admins"
+	Rules     []rbacv1.PolicyRule
+	Via       string // the group it comes from, "" when given to the subject itself
+	Missing   bool   // the role does not exist
+}
+
+// AccessQuery is a question to RBAC: who may do this?
+type AccessQuery struct {
+	Verb        string
+	Group       string
+	Resource    string // the plural name
+	Subresource string
+	Name        string // of one object, "": any
+	Namespace   string // "": in any namespace, or cluster-scoped
+}
+
+func (q AccessQuery) String() string {
+	s := q.Verb + " " + q.Resource
+	if q.Subresource != "" {
+		s += "/" + q.Subresource
+	}
+	if q.Group != "" {
+		s += "." + q.Group
+	}
+	if q.Name != "" {
+		s += " " + q.Name
+	}
+	return s
+}
+
+// grants lists every binding with the rules of its role, one per subject.
+func (c *Client) grants(ctx context.Context) ([]Grant, error) {
+	api := c.Core.RbacV1()
+	crs, err := api.ClusterRoles().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	crbs, err := api.ClusterRoleBindings().List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	roles, err := api.Roles("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	rbs, err := api.RoleBindings("").List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+	rules := map[string][]rbacv1.PolicyRule{}
+	for _, r := range crs.Items {
+		rules["ClusterRole "+r.Name] = r.Rules
+	}
+	for _, r := range roles.Items {
+		rules["Role "+r.Namespace+"/"+r.Name] = r.Rules
+	}
+	var out []Grant
+	add := func(ns, binding string, ref rbacv1.RoleRef, subjects []rbacv1.Subject) {
+		key := ref.Kind + " " + ref.Name
+		if ref.Kind == "Role" {
+			key = "Role " + ns + "/" + ref.Name
+		}
+		rs, ok := rules[key]
+		for _, s := range subjects {
+			sub := Subject{Kind: s.Kind, Name: s.Name}
+			if s.Kind == "ServiceAccount" {
+				sub.Namespace = orElse(s.Namespace, ns)
+			}
+			out = append(out, Grant{Subject: sub, Namespace: ns, Role: ref.Kind + " " + ref.Name, Binding: binding, Rules: rs, Missing: !ok})
+		}
+	}
+	for _, b := range crbs.Items {
+		add("", "ClusterRoleBinding "+b.Name, b.RoleRef, b.Subjects)
+	}
+	for _, b := range rbs.Items {
+		add(b.Namespace, "RoleBinding "+b.Name, b.RoleRef, b.Subjects)
+	}
+	return out, nil
+}
+
+func has(list []string, v string) bool {
+	return slices.Contains(list, v) || slices.Contains(list, "*")
+}
+
+// allows reports whether a rule grants what q asks; names are the objects it
+// is limited to, when q does not name one.
+func allows(r rbacv1.PolicyRule, q AccessQuery) (ok bool, names []string) {
+	if !has(r.Verbs, q.Verb) || !has(r.APIGroups, q.Group) {
+		return false, nil
+	}
+	res := q.Resource
+	if q.Subresource != "" {
+		res += "/" + q.Subresource
+	}
+	if !has(r.Resources, res) && (q.Subresource == "" || !slices.Contains(r.Resources, "*/"+q.Subresource)) {
+		return false, nil
+	}
+	if len(r.ResourceNames) == 0 {
+		return true, nil
+	}
+	if q.Name != "" {
+		return slices.Contains(r.ResourceNames, q.Name), nil
+	}
+	return true, r.ResourceNames
+}
+
+// WhoAnswer is a subject that may do what was asked.
+type WhoAnswer struct {
+	Grant
+	Names []string // only these objects, nil: all
+}
+
+// WhoCan lists the subjects RBAC allows to do q: in its namespace or, when it
+// has none, in any. Other authorizers (the node one, webhooks of a cloud)
+// and the group system:masters, which may do everything, are not in RBAC.
+func (c *Client) WhoCan(ctx context.Context, q AccessQuery) ([]WhoAnswer, error) {
+	gs, err := c.grants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []WhoAnswer
+	for _, g := range gs {
+		if g.Namespace != "" && q.Namespace != "" && g.Namespace != q.Namespace {
+			continue
+		}
+		granted, all := false, false
+		var names []string
+		for _, r := range g.Rules {
+			if ok, ns := allows(r, q); ok {
+				granted = true
+				all = all || ns == nil
+				names = append(names, ns...)
+			}
+		}
+		if !granted {
+			continue
+		}
+		if all {
+			names = nil
+		}
+		out = append(out, WhoAnswer{Grant: g, Names: names})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if (a.Namespace == "") != (b.Namespace == "") {
+			return a.Namespace == "" // everywhere first
+		}
+		return a.Namespace+a.Subject.String() < b.Namespace+b.Subject.String()
+	})
+	return out, nil
+}
+
+// SubjectGrants lists the roles of a subject, those of the groups it is
+// always in included.
+func (c *Client) SubjectGrants(ctx context.Context, s Subject) ([]Grant, error) {
+	gs, err := c.grants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Grant
+	groups := s.groups()
+	for _, g := range gs {
+		switch {
+		case g.Subject == s:
+		case g.Subject.Kind == "Group" && slices.Contains(groups, g.Subject.Name):
+			g.Via = g.Subject.Name
+		case s.Kind == "ServiceAccount" && g.Subject.Kind == "User" && g.Subject.Name == "system:serviceaccount:"+s.Namespace+":"+s.Name:
+		default:
+			continue
+		}
+		out = append(out, g)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if (a.Via == "") != (b.Via == "") {
+			return a.Via == "" // its own first
+		}
+		if a.Namespace != b.Namespace {
+			return a.Namespace < b.Namespace
+		}
+		return a.Role < b.Role
+	})
+	return out, nil
+}
+
+// RiskOf says why a rule deserves attention ("" when it does not): it lets
+// its holder become someone else, or read every secret.
+func RiskOf(r rbacv1.PolicyRule) string {
+	can := func(verb, group, res string) bool {
+		ok, names := allows(r, AccessQuery{Verb: verb, Group: group, Resource: res})
+		return ok && names == nil
+	}
+	switch {
+	case slices.Contains(r.Verbs, "*") && slices.Contains(r.APIGroups, "*") && slices.Contains(r.Resources, "*"):
+		return "everything"
+	case can("escalate", rbacv1.GroupName, "clusterroles"), can("escalate", rbacv1.GroupName, "roles"),
+		can("bind", rbacv1.GroupName, "clusterroles"), can("bind", rbacv1.GroupName, "roles"):
+		return "can give itself any role"
+	case can("impersonate", "", "users"), can("impersonate", "", "groups"), can("impersonate", "", "serviceaccounts"):
+		return "can act as someone else"
+	case can("get", "", "secrets"), can("list", "", "secrets"):
+		return "reads secrets"
+	}
+	if ok, names := allows(r, AccessQuery{Verb: "create", Resource: "pods", Subresource: "exec"}); ok && names == nil {
+		return "runs commands in pods"
+	}
+	if can("create", "", "pods") {
+		return "starts pods with any service account"
+	}
+	return ""
+}
+
+// RuleText is a rule in one line: "get, list  pods, services".
+func RuleText(r rbacv1.PolicyRule) (verbs, what string) {
+	verbs = strings.Join(r.Verbs, ", ")
+	if len(r.NonResourceURLs) > 0 {
+		return verbs, strings.Join(r.NonResourceURLs, ", ")
+	}
+	var rs []string
+	for _, res := range r.Resources {
+		for _, g := range r.APIGroups {
+			switch {
+			case g == "" || res == "*" && g == "*":
+				rs = append(rs, res)
+			default:
+				rs = append(rs, res+"."+g)
+			}
+		}
+	}
+	what = strings.Join(rs, ", ")
+	if len(r.ResourceNames) > 0 {
+		what += fmt.Sprintf(" (only %s)", strings.Join(r.ResourceNames, ", "))
+	}
+	return verbs, what
+}

@@ -193,7 +193,7 @@ func (t *textTab) hints(m *Model) []string {
 	if t.loader != nil {
 		return h
 	}
-	if !m.opts.ReadOnly {
+	if !m.readOnly() {
 		h = append(h, keyHint("e", "edit"))
 	}
 	if t.kind == kindYAML {
@@ -215,7 +215,7 @@ func (t *textTab) lines(m *Model, w, h int, focused bool) []string {
 	}
 	if t.loader != nil {
 		// custom content: reload, wrap and search only
-	} else if !m.opts.ReadOnly {
+	} else if !m.readOnly() {
 		t.buttons = append(t.buttons, button{label: "✎ edit", act: func(m *Model) tea.Cmd { return m.openEditor(t.res, t.row(), true) }})
 	}
 	other := "describe"

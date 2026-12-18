@@ -15,6 +15,7 @@ import (
 
 	"github.com/dedo1911/kube-periscope/internal/editor"
 	"github.com/dedo1911/kube-periscope/internal/kube"
+	"github.com/dedo1911/kube-periscope/internal/loki"
 	"github.com/dedo1911/kube-periscope/internal/metrics"
 )
 
@@ -106,6 +107,7 @@ type Model struct {
 	alertmanager *kube.ServiceRef
 	opencost     *kube.ServiceRef
 	linstor      *kube.ServiceRef
+	loki         *loki.Client
 	authed       map[string]bool         // contexts whose exec plugin already ran with the terminal
 	bastions     map[string]kube.Bastion // contexts behind kubectl-bastion
 
@@ -232,7 +234,12 @@ func (m *Model) handOver(cmd tea.Cmd) tea.Cmd {
 }
 
 func (m *Model) dialCmd(context string) tea.Cmd {
-	kc, ro, seq := m.kc, m.opts.ReadOnly, m.connSeq
+	kc, seq := m.kc, m.connSeq
+	name := context
+	if name == "" {
+		_, name, _ = kc.Contexts()
+	}
+	ro := m.opts.ReadOnly || m.cfg.contextRule(name).ReadOnly
 	return func() tea.Msg {
 		c, err := kc.Connect(context, ro)
 		if err != nil {
@@ -397,6 +404,7 @@ func (m *Model) connectTo(name string) tea.Cmd {
 	m.client, m.catalog = nil, nil
 	m.prom, m.promChecked, m.promPending = nil, false, false
 	m.alertmanager, m.opencost, m.linstor = nil, nil, nil
+	m.loki = nil
 	m.sidebar.setCatalog(nil)
 	m.connecting = true
 	m.opts.Context = name
@@ -721,7 +729,7 @@ func (m *Model) pickResource() tea.Cmd {
 		index[label] = r
 	}
 	sort.Slice(items, func(i, j int) bool { return naturalLess(items[i], items[j]) })
-	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› kubectl plugins (krew)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› Extensions"}, items...)
+	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› kubectl plugins (krew)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› Who can… (RBAC)", "› Extensions"}, items...)
 	for _, v := range m.extensionViews() {
 		if v.key != "extensions" {
 			items = append(items, "› "+v.label)
@@ -747,6 +755,8 @@ func (m *Model) pickResource() tea.Cmd {
 			return m.openTop(false, "")
 		case "› Overview":
 			return m.openOverview()
+		case "› Who can… (RBAC)":
+			return m.askWhoCan()
 		case "› Extensions":
 			return m.openExtension("extensions")
 		}
@@ -786,6 +796,8 @@ func (m *Model) openView(key string) tea.Cmd {
 		return m.openContexts()
 	case "plugins":
 		return m.openPlugins()
+	case whoCanView:
+		return m.askWhoCan()
 	}
 	return m.openExtension(key)
 }

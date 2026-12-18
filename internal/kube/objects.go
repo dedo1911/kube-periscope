@@ -65,8 +65,8 @@ func (c *Client) Describe(ctx context.Context, r Resource, ns, name string) (str
 	return d.Describe(ns, name, settings)
 }
 
-// Delete deletes the object (foreground propagation for workloads, so their
-// pods go with them, as kubectl does by default).
+// Delete deletes the object. What it owns is deleted in the background (the
+// pods of a workload go with it), as kubectl does by default.
 func (c *Client) Delete(ctx context.Context, r Resource, ns, name string) error {
 	if err := c.checkWrite(); err != nil {
 		return err

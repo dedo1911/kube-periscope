@@ -281,7 +281,7 @@ func (m *Model) askArgoSync(r kube.Resource, row kube.Row) tea.Cmd {
 		if v != prune {
 			return run(m)
 		}
-		m.overlay = newConfirm("Sync "+objName(r, row)+" and prune?\nThe resources that are no longer in its source are deleted.", "Sync and prune", run)
+		m.ask(row.Name, "Sync "+objName(r, row)+" and prune?\nThe resources that are no longer in its source are deleted.", "Sync and prune", run)
 		return nil
 	})
 	return nil

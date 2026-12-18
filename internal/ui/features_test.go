@@ -153,7 +153,7 @@ func TestPermissionsDisableActions(t *testing.T) {
 	mn := m.overlay.(*menu)
 	for i, it := range mn.items {
 		why := it.disabled(m)
-		if (it.label == "Delete") != (why != "") {
+		if (it.label == "Delete" || it.label == "Force delete…") != (why != "") {
 			t.Errorf("%s: disabled %q", it.label, why)
 		}
 		if it.label == "Delete" {

@@ -53,14 +53,16 @@ func (m *Model) askImage(r kube.Resource, row kube.Row, ct kube.ContainerImage) 
 		case image == ct.Image:
 			return m.setStatus("the image is the same: nothing changed", false)
 		}
-		return func() tea.Msg {
-			ctx, cancel := contextTimeout(15 * time.Second)
-			defer cancel()
-			if err := c.SetImage(ctx, r, row.Namespace, row.Name, ct, image); err != nil {
-				return statusMsg{err.Error(), true}
+		return m.typeName(row.Name, "Change the image of "+ct.Name+" to "+image, func(*Model) tea.Cmd {
+			return func() tea.Msg {
+				ctx, cancel := contextTimeout(15 * time.Second)
+				defer cancel()
+				if err := c.SetImage(ctx, r, row.Namespace, row.Name, ct, image); err != nil {
+					return statusMsg{err.Error(), true}
+				}
+				return statusMsg{objName(r, row) + ": " + ct.Name + " now uses " + image, false}
 			}
-			return statusMsg{objName(r, row) + ": " + ct.Name + " now uses " + image, false}
-		}
+		})
 	})
 	return nil
 }

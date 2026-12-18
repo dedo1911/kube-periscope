@@ -158,7 +158,7 @@ func (t *relatedTab) open(m *Model) tea.Cmd {
 		return m.setStatus(it.Kind+" is not served by this cluster", true)
 	}
 	if it.Depth == 0 {
-		return m.openText(kindDescribe, r, row)
+		return m.openRow(r, row)
 	}
 	return m.defaultAction(r, row)
 }

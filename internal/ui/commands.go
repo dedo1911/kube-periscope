@@ -110,6 +110,10 @@ func (m *Model) runCustom(c CustomCommand, r kube.Resource, row kube.Row) tea.Cm
 	if !c.Confirm {
 		return run(m)
 	}
-	m.overlay = newConfirm(c.Name+" on "+objName(r, row)+"?\n"+c.Command, "Run", run)
+	if c.ReadOnly {
+		m.overlay = newConfirm(c.Name+" on "+objName(r, row)+"?\n"+c.Command, "Run", run)
+		return nil
+	}
+	m.ask(row.Name, c.Name+" on "+objName(r, row)+"?\n"+c.Command, "Run", run)
 	return nil
 }

@@ -1,0 +1,88 @@
+package kube
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+)
+
+func rbacFixture() []runtime.Object {
+	rule := func(verbs, groups, res string, names ...string) rbacv1.PolicyRule {
+		return rbacv1.PolicyRule{Verbs: strings.Split(verbs, ","), APIGroups: strings.Split(groups, ","), Resources: strings.Split(res, ","), ResourceNames: names}
+	}
+	sa := func(ns, name string) rbacv1.Subject {
+		return rbacv1.Subject{Kind: "ServiceAccount", Namespace: ns, Name: name}
+	}
+	return []runtime.Object{
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "admin"}, Rules: []rbacv1.PolicyRule{rule("*", "*", "*")}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "view"}, Rules: []rbacv1.PolicyRule{rule("get,list", ",apps", "pods,deployments")}},
+		&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "one"}, Rules: []rbacv1.PolicyRule{rule("get", "", "secrets", "creds"), rule("create", "", "pods/exec")}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "root"}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: "admin"}, Subjects: []rbacv1.Subject{{Kind: "User", Name: "ann"}}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "all-sa"}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: "view"}, Subjects: []rbacv1.Subject{{Kind: "Group", Name: "system:serviceaccounts:a"}}},
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "bot"}, RoleRef: rbacv1.RoleRef{Kind: "Role", Name: "one"}, Subjects: []rbacv1.Subject{sa("", "bot")}},
+		&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "b", Name: "broken"}, RoleRef: rbacv1.RoleRef{Kind: "Role", Name: "gone"}, Subjects: []rbacv1.Subject{sa("a", "bot")}},
+	}
+}
+
+func TestWhoCan(t *testing.T) {
+	c, _ := typedClient(false, rbacFixture()...)
+	for _, x := range []struct {
+		q    AccessQuery
+		want string
+	}{
+		{AccessQuery{Verb: "delete", Resource: "pods"}, "User ann"},
+		{AccessQuery{Verb: "get", Resource: "pods", Namespace: "b"}, "Group system:serviceaccounts:a; User ann"},
+		{AccessQuery{Verb: "get", Group: "apps", Resource: "deployments"}, "Group system:serviceaccounts:a; User ann"},
+		{AccessQuery{Verb: "get", Group: "batch", Resource: "deployments"}, "User ann"},
+		{AccessQuery{Verb: "get", Resource: "secrets", Namespace: "a"}, "User ann; ServiceAccount a/bot only creds"},
+		{AccessQuery{Verb: "get", Resource: "secrets", Name: "other"}, "User ann"},
+		{AccessQuery{Verb: "get", Resource: "secrets", Namespace: "b"}, "User ann"},
+		{AccessQuery{Verb: "create", Resource: "pods", Subresource: "exec"}, "User ann; ServiceAccount a/bot"},
+		{AccessQuery{Verb: "create", Resource: "pods"}, "User ann"},
+	} {
+		as, err := c.WhoCan(context.Background(), x.q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, a := range as {
+			s := a.Subject.String()
+			if len(a.Names) > 0 {
+				s += " only " + strings.Join(a.Names, ",")
+			}
+			got = append(got, s)
+		}
+		if strings.Join(got, "; ") != x.want {
+			t.Errorf("%s in %q: %q, want %q", x.q, x.q.Namespace, got, x.want)
+		}
+	}
+}
+
+func TestSubjectGrants(t *testing.T) {
+	c, _ := typedClient(false, rbacFixture()...)
+	gs, err := c.SubjectGrants(context.Background(), Subject{Kind: "ServiceAccount", Namespace: "a", Name: "bot"})
+	if err != nil || len(gs) != 3 {
+		t.Fatalf("%d grants, %v", len(gs), err)
+	}
+	if gs[0].Role != "Role one" || gs[0].Namespace != "a" || gs[1].Namespace != "b" || !gs[1].Missing || gs[2].Via != "system:serviceaccounts:a" {
+		t.Errorf("grants = %+v", gs)
+	}
+	risks := map[string]rbacv1.PolicyRule{
+		"everything":            {Verbs: []string{"*"}, APIGroups: []string{"*"}, Resources: []string{"*"}},
+		"reads secrets":         {Verbs: []string{"list"}, APIGroups: []string{""}, Resources: []string{"secrets"}},
+		"":                      {Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"x"}},
+		"runs commands in pods": {Verbs: []string{"create"}, APIGroups: []string{""}, Resources: []string{"pods/exec"}},
+	}
+	for want, r := range risks {
+		if got := RiskOf(r); got != want {
+			t.Errorf("risk of %v = %q, want %q", r, got, want)
+		}
+	}
+	if v, what := RuleText(rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{"", "apps"}, Resources: []string{"x"}, ResourceNames: []string{"n"}}); v != "get" || what != "x, x.apps (only n)" {
+		t.Errorf("rule text %q %q", v, what)
+	}
+}

@@ -24,6 +24,7 @@ type dashLine struct {
 	text string
 	act  func(m *Model) tea.Cmd
 	keys []lineKey // more actions on the line
+	wrap bool      // a long text goes on in the next lines instead of being cut
 }
 
 type lineKey struct {
@@ -66,7 +67,9 @@ type dashTab struct {
 	sections []dashSection
 	err      error
 	updated  time.Time
+	obj      *dashObj // the object it is about, nil: none
 
+	flatW    int // width the lines were wrapped to
 	flat     []dashLine
 	cursor   int // index into flat, -1: none
 	offset   int
@@ -90,6 +93,9 @@ func (m *Model) openDash(key, name string, load dashLoader, optBtns func(t *dash
 		refresher: refresher{kind: key, def: dashInterval}}
 	if key == "overview" {
 		d.def = overviewInterval
+	}
+	if strings.HasPrefix(key, "whocan:") || strings.HasPrefix(key, "subject:") {
+		d.def = 0 // roles change rarely, and all of them are read
 	}
 	m.addTab(d)
 	if !m.promChecked {
@@ -141,7 +147,17 @@ func (d *dashTab) flatten() {
 			d.flat = append(d.flat, dashLine{text: styleDim.Render("  nothing to show")})
 		}
 		for _, l := range s.lines {
-			d.flat = append(d.flat, dashLine{text: "  " + l.text, act: l.act})
+			if !l.wrap || d.flatW < 20 || ansi.StringWidth(l.text)+2 <= d.flatW {
+				d.flat = append(d.flat, dashLine{text: "  " + l.text, act: l.act, keys: l.keys})
+				continue
+			}
+			for i, w := range strings.Split(ansi.Wrap(l.text, d.flatW-6, " "), "\n") {
+				if i == 0 {
+					d.flat = append(d.flat, dashLine{text: "  " + w, act: l.act, keys: l.keys})
+				} else {
+					d.flat = append(d.flat, dashLine{text: "      " + w})
+				}
+			}
 		}
 	}
 	if d.cursor >= len(d.flat) {
@@ -182,7 +198,25 @@ func (d *dashTab) moveCursor(dir int) {
 	}
 }
 
+// lineKeys are the extra actions of the line under the cursor.
+func (d *dashTab) lineKeys() []lineKey {
+	if d.cursor < 0 || d.cursor >= len(d.flat) {
+		return nil
+	}
+	return d.flat[d.cursor].keys
+}
+
 func (d *dashTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
+	for _, dk := range d.lineKeys() {
+		if dk.key == k.String() {
+			return true, dk.act(m)
+		}
+	}
+	if d.obj != nil {
+		if ok, cmd := d.objectKey(m, k.String()); ok {
+			return true, cmd
+		}
+	}
 	switch k.String() {
 	case "up", "k":
 		d.moveCursor(-1)
@@ -203,24 +237,18 @@ func (d *dashTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 	case "i":
 		return true, pickRefresh(m, d)
 	default:
-		if d.cursor >= 0 && d.cursor < len(d.flat) {
-			for _, dk := range d.flat[d.cursor].keys {
-				if dk.key == k.String() {
-					return true, dk.act(m)
-				}
-			}
-		}
 		return false, nil
 	}
 	return true, nil
 }
 
 func (d *dashTab) hints(m *Model) []string {
+	if d.obj != nil {
+		return d.objectHints(m)
+	}
 	h := []string{keyHint("↑↓", "select"), keyHint("⏎", "open")}
-	if d.cursor >= 0 && d.cursor < len(d.flat) {
-		for _, dk := range d.flat[d.cursor].keys {
-			h = append(h, keyHint(dk.key, dk.label))
-		}
+	for _, dk := range d.lineKeys() {
+		h = append(h, keyHint(dk.key, dk.label))
 	}
 	return append(h, keyHint("r", "refresh"), keyHint("i", "auto-refresh"))
 }
@@ -240,6 +268,10 @@ func (d *dashTab) lines(m *Model, w, h int, focused bool) []string {
 		bar += "  " + styleErr.Render("⚠ "+kube.FirstLine(d.err.Error()))
 	case d.busy:
 		bar += "  " + styleDim.Render("refreshing…")
+	}
+	if w != d.flatW {
+		d.flatW = w
+		d.flatten()
 	}
 	out := []string{fit(bar, w), ""}
 	listH := max(h-2, 1)
@@ -267,6 +299,9 @@ func (d *dashTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {
 		d.offset = min(d.offset+3, max(len(d.flat)-d.lastH, 0))
 		return nil
 	}
+	if e.Action == tea.MouseActionPress && e.Button == tea.MouseButtonRight && d.obj != nil {
+		return m.openActionMenuFor(d.obj.res, d.obj.row, e.X, e.Y)
+	}
 	if e.Action != tea.MouseActionPress || e.Button != tea.MouseButtonLeft {
 		return nil
 	}
@@ -286,9 +321,17 @@ func (d *dashTab) mouse(m *Model, e tea.MouseMsg, x, y int) tea.Cmd {
 
 // ---- helpers for dashboards ------------------------------------------------------
 
-// openObject returns an action opening the describe view of an object.
+// openObject returns an action opening an object: the overview of a pod or
+// workload, the describe view of any other.
 func openObject(r kube.Resource, ns, name string) func(m *Model) tea.Cmd {
-	return func(m *Model) tea.Cmd { return m.openText(kindDescribe, r, kube.Row{Name: name, Namespace: ns}) }
+	return func(m *Model) tea.Cmd { return m.openRow(r, kube.Row{Name: name, Namespace: ns}) }
+}
+
+func (m *Model) openRow(r kube.Resource, row kube.Row) tea.Cmd {
+	if r.HasPods() || row.Deleting {
+		return m.openObjectOverview(r, row)
+	}
+	return m.openText(kindDescribe, r, row)
 }
 
 // openListOf returns an action opening the list of a resource.

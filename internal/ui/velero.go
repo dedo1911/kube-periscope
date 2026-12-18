@@ -280,7 +280,7 @@ func (m *Model) veleroBackupNow(r kube.Resource, row kube.Row) tea.Cmd {
 	if !ok {
 		return m.setStatus("Velero Backup CRD not found", true)
 	}
-	m.overlay = newConfirm("Start a backup now from schedule "+row.Name+"?", "Backup", func(m *Model) tea.Cmd {
+	m.ask(row.Name, "Start a backup now from schedule "+row.Name+"?", "Backup", func(m *Model) tea.Cmd {
 		return func() tea.Msg {
 			ctx, cancel := contextTimeout(15 * time.Second)
 			defer cancel()

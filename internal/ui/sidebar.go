@@ -469,6 +469,8 @@ func viewsFor(section string, c *kube.Catalog) []viewDef {
 	switch section {
 	case "Cluster":
 		return []viewDef{{"overview", "Overview"}, {"top-nodes", "Top Nodes"}, {"top-pods", "Top Pods"}}
+	case "Access Control":
+		return []viewDef{{whoCanView, "Who can…"}}
 	}
 	return nil
 }

@@ -309,7 +309,7 @@ func (m *Model) helmRollback(r kube.Resource, row kube.Row) tea.Cmd {
 			if err != nil || rev < 1 {
 				return m.setStatus("invalid revision: "+v, true)
 			}
-			m.overlay = newConfirm(fmt.Sprintf("Roll back %s in %s to revision %d?%s", row.Name, row.Namespace, rev, fluxWarning(row)), "Rollback",
+			m.ask(row.Name, fmt.Sprintf("Roll back %s in %s to revision %d?%s", row.Name, row.Namespace, rev, fluxWarning(row)), "Rollback",
 				func(m *Model) tea.Cmd { return m.helmCLI("rollback", row.Name, strconv.Itoa(rev), "-n", row.Namespace) })
 			return nil
 		})
@@ -317,7 +317,7 @@ func (m *Model) helmRollback(r kube.Resource, row kube.Row) tea.Cmd {
 }
 
 func (m *Model) helmUninstall(r kube.Resource, row kube.Row) tea.Cmd {
-	m.overlay = newConfirm(fmt.Sprintf("Uninstall release %s from %s?\nEvery resource of the release is deleted.%s", row.Name, row.Namespace, fluxWarning(row)),
+	m.ask(row.Name, fmt.Sprintf("Uninstall release %s from %s?\nEvery resource of the release is deleted.%s", row.Name, row.Namespace, fluxWarning(row)),
 		"Uninstall", func(m *Model) tea.Cmd { return m.helmCLI("uninstall", row.Name, "-n", row.Namespace) })
 	return nil
 }

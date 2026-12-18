@@ -161,7 +161,7 @@ func (m *Model) vmAction(r kube.Resource, row kube.Row, verb string) tea.Cmd {
 	c := m.client
 	path := fmt.Sprintf("/apis/subresources.kubevirt.io/v1/namespaces/%s/virtualmachines/%s/%s", row.Namespace, row.Name, verb)
 	label := strings.ToUpper(verb[:1]) + verb[1:]
-	m.overlay = newConfirm(label+" virtual machine "+row.Namespace+"/"+row.Name+"?", label, func(m *Model) tea.Cmd {
+	m.ask(row.Name, label+" virtual machine "+row.Namespace+"/"+row.Name+"?", label, func(m *Model) tea.Cmd {
 		return func() tea.Msg {
 			ctx, cancel := contextTimeout(20 * time.Second)
 			defer cancel()

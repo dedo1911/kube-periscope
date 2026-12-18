@@ -24,7 +24,7 @@ func (m *Model) drainNode(r kube.Resource, row kube.Row) tea.Cmd {
 			return statusMsg{err.Error(), true}
 		}
 		return cmdMsg{on: c, fn: func(m *Model) tea.Cmd {
-			m.overlay = newConfirm(drainMessage(node, plan), drainYes(plan), func(m *Model) tea.Cmd {
+			m.ask(node, drainMessage(node, plan), drainYes(plan), func(m *Model) tea.Cmd {
 				o := kube.DrainOptions{}
 				if len(plan.Problems) > 0 {
 					o.Force, o.DeleteEmptyDirData = true, true
@@ -78,7 +78,7 @@ func (m *Model) startDrain(node string, o kube.DrainOptions) tea.Cmd {
 
 func (m *Model) triggerCronJob(r kube.Resource, row kube.Row) tea.Cmd {
 	c := m.client
-	m.overlay = newConfirm("Run cronjob/"+row.Name+" now?\nA job is created from its template.", "Run", func(m *Model) tea.Cmd {
+	m.ask(row.Name, "Run cronjob/"+row.Name+" now?\nA job is created from its template.", "Run", func(m *Model) tea.Cmd {
 		return func() tea.Msg {
 			ctx, cancel := contextTimeout(15 * time.Second)
 			defer cancel()
@@ -181,7 +181,9 @@ func (m *Model) pickRevision(r kube.Resource, row kube.Row, revs []kube.Revision
 			m.overlay = newDiffView(fmt.Sprintf("From the current pod template to revision %d", rv.Number), d, nil)
 			return nil
 		}
-		m.overlay = newDiffView(fmt.Sprintf("Roll %s back to revision %d?", objName(r, row), rv.Number), d, rollback)
+		m.overlay = newDiffView(fmt.Sprintf("Roll %s back to revision %d?", objName(r, row), rv.Number), d, func(m *Model) tea.Cmd {
+			return m.typeName(row.Name, fmt.Sprintf("Roll %s back to revision %d", objName(r, row), rv.Number), rollback)
+		})
 		return nil
 	})
 	return nil
@@ -231,7 +233,7 @@ func (m *Model) debugPod(r kube.Resource, row kube.Row) tea.Cmd {
 func (m *Model) nodeShell(r kube.Resource, row kube.Row) tea.Cmd {
 	node, ns, image := row.Name, m.cfg.nodeShellNamespace(), m.cfg.nodeShellImage()
 	msg := fmt.Sprintf("Open a root shell on node %s?\nA privileged pod (%s, host PID, network and IPC) is started in namespace %s and deleted when the tab is closed.", node, image, ns)
-	m.overlay = newConfirm(msg, "Open shell", func(m *Model) tea.Cmd {
+	m.ask(node, msg, "Open shell", func(m *Model) tea.Cmd {
 		c := m.client
 		status := m.setStatus("starting a shell pod on "+node+"…", false)
 		return tea.Batch(status, func() tea.Msg {

@@ -32,6 +32,9 @@ import (
 //	filesImage: busybox:1.37 # helper pods that read a volume claim
 //	commands:              # your own actions, see CustomCommand
 //	  - {name: Stern, key: ctrl+t, resources: [pods], command: 'stern -n "$NAMESPACE" "$NAME"'}
+//	contexts:              # protections by context, see ContextRule
+//	  - {match: "*prod*", readOnly: true}
+//	loki: {service: monitoring/loki:3100} # past logs, see LokiConfig
 //	editorKeys: micro      # vim (default) or micro: modeless keys, ctrl+s saves
 type Config struct {
 	Theme              ThemeConfig       `json:"theme,omitempty"`
@@ -43,6 +46,8 @@ type Config struct {
 	EditorKeys         string            `json:"editorKeys,omitempty"`
 	FilesImage         string            `json:"filesImage,omitempty"`
 	Commands           []CustomCommand   `json:"commands,omitempty"`
+	Contexts           []ContextRule     `json:"contexts,omitempty"`
+	Loki               LokiConfig        `json:"loki,omitempty"`
 }
 
 // ThemeConfig picks a built-in theme and overrides some of its colors.
@@ -100,10 +105,10 @@ func LoadConfig(path string) (*Config, error) {
 		return cfg, err
 	}
 	if err := yaml.UnmarshalStrict(raw, cfg); err != nil {
-		return &Config{}, fmt.Errorf("%s: %w", path, err)
+		return brokenConfig(raw, path, err)
 	}
 	if err := cfg.validate(); err != nil {
-		return &Config{}, fmt.Errorf("%s: %w", path, err)
+		return brokenConfig(raw, path, err)
 	}
 	return cfg, nil
 }
@@ -122,6 +127,14 @@ func (c *Config) validate() error {
 			return err
 		}
 	}
+	for _, r := range c.Contexts {
+		if err := r.validate(); err != nil {
+			return err
+		}
+	}
+	if err := c.Loki.validate(); err != nil {
+		return err
+	}
 	var unknown []string
 	for k := range c.Keys {
 		if !knownCommand(k) {
@@ -130,7 +143,7 @@ func (c *Config) validate() error {
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		return fmt.Errorf("keys: unknown commands %s (see the README for the list)", strings.Join(unknown, ", "))
+		return fmt.Errorf("keys: unknown commands %s (docs/configuration.md lists them)", strings.Join(unknown, ", "))
 	}
 	return nil
 }
@@ -246,6 +259,7 @@ var actionIDs = map[string]bool{
 	"duplicate-context": true, "edit-kubeconfig": true,
 	"bastion-add": true, "bastion-connect": true, "bastion-stop": true, "bastion-remove": true,
 	"files": true, "file-download": true, "file-delete": true, "file-edit": true, "file-edit-external": true, "db-client": true, "set-image": true,
+	"overview": true, "force-delete": true, "pause": true, "resize": true, "edit-decoded": true, "past-logs": true, "permissions": true,
 	"argo-sync": true, "argo-refresh": true, "argo-hard-refresh": true, "argo-diff": true,
 	"plugin-info": true, "plugin-install": true, "plugin-upgrade": true, "plugin-homepage": true, "plugin-uninstall": true,
 }

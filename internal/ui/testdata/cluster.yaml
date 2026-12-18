@@ -72,3 +72,8 @@ kind: RoleBinding
 metadata: {name: lister, namespace: demo}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: lister}
 subjects: [{kind: ServiceAccount, name: lister, namespace: demo}]
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: values, namespace: demo}
+stringData: {password: old, cert: "line 1\nline 2\n"}

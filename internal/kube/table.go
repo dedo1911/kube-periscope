@@ -27,6 +27,7 @@ type Row struct {
 	Created   time.Time
 	Labels    map[string]string
 	Cells     []string
+	Deleting  bool // it has a deletion timestamp
 
 	Containers []ContainerState // of a pod, nil for other resources
 }
@@ -119,6 +120,7 @@ func parseTable(raw []byte, pods bool) (*Table, error) {
 				row.UID, row.Version = string(pm.UID), pm.ResourceVersion
 				row.Created = pm.CreationTimestamp.Time
 				row.Labels = pm.Labels
+				row.Deleting = pm.DeletionTimestamp != nil
 			}
 			if pods {
 				row.Containers = podContainerStates(r.Object.Raw)

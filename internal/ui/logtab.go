@@ -21,6 +21,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/dedo1911/kube-periscope/internal/kube"
+	"github.com/dedo1911/kube-periscope/internal/loki"
+	"github.com/dedo1911/kube-periscope/internal/metrics"
 )
 
 const (
@@ -71,6 +73,7 @@ type logTab struct {
 	container  string // "" = all containers
 	timestamps bool
 	previous   bool
+	span       logRange    // how far back
 	json       bool        // JSON lines are shown as "LEVEL message key=value"
 	filterText string      // only the lines matching it are shown
 	filter     *lineFilter // filterText, parsed
@@ -94,6 +97,13 @@ type logTab struct {
 	client     *kube.Client
 	ping       func()
 
+	// past: the lines come from Loki, not from the cluster.
+	past        bool
+	gone        bool // the pod may not exist: there are no live logs to go back to
+	loki        *loki.Client
+	podPattern  string
+	pastLoading bool // read it with mu held
+
 	v        viewer
 	buttons  []button
 	btnSpans [][2]int
@@ -108,6 +118,11 @@ func newLogTab(m *Model, ns string, owner *kube.Resource, name string, pods []ku
 	for _, p := range pods {
 		t.selected[p.Name] = true
 	}
+	kind := "Pod"
+	if owner != nil {
+		kind = owner.Kind
+	}
+	t.podPattern = metrics.PodPatternFor(kind, name)
 	t.v.follow = true
 	p := m.state.Logs
 	t.v.wrap, t.timestamps, t.json = !p.NoWrap, p.Timestamps, p.JSON
@@ -146,7 +161,11 @@ func (t *logTab) boxTitle(m *Model) string {
 	} else if len(t.containerNames()) > 1 {
 		s += " · all containers"
 	}
-	return s + " · " + t.ns
+	s += " · " + t.ns
+	if t.past && t.loki != nil {
+		s += " · " + t.loki.Name()
+	}
+	return s
 }
 
 func (t *logTab) countSelected() int {
@@ -204,8 +223,13 @@ func (t *logTab) start() {
 		t.known[p.Name] = true
 	}
 	t.ended = 0
+	t.pastLoading = t.past
 	t.mu.Unlock()
 	t.v.follow = true
+	if t.past {
+		go t.loadPast(ctx, t.span, t.container)
+		return
+	}
 	for _, p := range t.pods {
 		if t.selected[p.Name] {
 			t.startPod(ctx, p)
@@ -215,7 +239,7 @@ func (t *logTab) start() {
 }
 
 func (t *logTab) startPod(ctx context.Context, p kube.PodInfo) {
-	if t.client == nil {
+	if t.client == nil || t.past {
 		return
 	}
 	for _, c := range t.sources(p) {
@@ -228,7 +252,7 @@ func (t *logTab) startPod(ctx context.Context, p kube.PodInfo) {
 		sctx, cancel := context.WithCancel(ctx)
 		t.streams[key] = cancel
 		t.mu.Unlock()
-		go t.stream(sctx, p.Name, c, t.previous)
+		go t.stream(sctx, p.Name, c, t.previous, t.span)
 	}
 }
 
@@ -242,16 +266,22 @@ type logPos struct {
 // stream follows one container for as long as its pod can run it, as stern
 // does: it reconnects when the stream ends (container restarts, API
 // timeouts). A container in CrashLoopBackOff may take five minutes to start.
-func (t *logTab) stream(ctx context.Context, pod, container string, previous bool) {
+func (t *logTab) stream(ctx context.Context, pod, container string, previous bool, span logRange) {
 	var pos logPos
 	failures := 0
+	opened := time.Now()
 	note := func(text string, isErr bool) {
 		t.add(logEntry{ts: time.Now(), pod: pod, container: container, text: text, note: true, err: isErr})
 	}
 	for ctx.Err() == nil {
 		opts := kube.LogOptions{Container: container, Follow: !previous, Previous: previous, Timestamps: true}
 		if pos.last.IsZero() {
-			opts.TailLines = logTail
+			switch {
+			case span.since > 0:
+				opts.Since = opened.Add(-span.since)
+			case !span.all:
+				opts.TailLines = logTail
+			}
 		} else {
 			opts.Since = pos.last
 		}
@@ -562,6 +592,9 @@ func (t *logTab) setPods(pods []kube.PodInfo) {
 		}
 		if t.followAll {
 			t.selected[p.Name] = true
+			if t.past {
+				continue
+			}
 			t.add(logEntry{ts: time.Now(), pod: p.Name, text: "new pod " + p.Name, note: true})
 			if ctx != nil {
 				t.startPod(ctx, p)
@@ -736,6 +769,10 @@ func (t *logTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 		return true, nil
 	case "c":
 		return true, t.pickContainer(m)
+	case "T":
+		return true, t.pickRange(m)
+	case "H":
+		return true, t.togglePast(m)
 	case "p":
 		return true, t.pickPods(m)
 	case "r", "ctrl+r":
@@ -770,6 +807,10 @@ func (t *logTab) hints(m *Model) []string {
 	if len(t.containerNames()) > 1 {
 		h = append(h, keyHint("c", "container"))
 	}
+	h = append(h, keyHint("T", "how far back"))
+	if m.loki != nil && !t.gone {
+		h = append(h, keyHint("H", "past logs"))
+	}
 	return append(h, keyHint("f", "follow"), keyHint("t", "timestamps"), keyHint("v", "previous"),
 		keyHint("/", "search"), keyHint("&", "filter"), keyHint("J", "JSON"), keyHint("w", "wrap"), keyHint("r", "restart"), keyHint("ctrl+y", "copy"), keyHint("ctrl+s", "save"))
 }
@@ -788,6 +829,10 @@ func (t *logTab) lines(m *Model, w, h int, focused bool) []string {
 		t.buttons = append(t.buttons, button{label: "container: " + orDefault(t.container, "all") + " ▾", on: true,
 			act: func(m *Model) tea.Cmd { return t.pickContainer(m) }})
 	}
+	t.buttons = append(t.buttons, button{label: t.span.String() + " ▾", act: t.pickRange})
+	if m.loki != nil {
+		t.buttons = append(t.buttons, button{label: "past (Loki)", on: t.past, act: t.togglePast})
+	}
 	t.buttons = append(t.buttons,
 		button{label: "follow", on: t.v.follow, act: func(m *Model) tea.Cmd { t.v.follow = !t.v.follow; return nil }},
 		button{label: "wrap", on: t.v.wrap, act: t.toggleWrap},
@@ -803,7 +848,14 @@ func (t *logTab) lines(m *Model, w, h int, focused bool) []string {
 		button{label: "clear", act: func(m *Model) tea.Cmd { t.clear(); return nil }},
 	)
 	var state string
+	t.mu.Lock()
+	loading := t.pastLoading
+	t.mu.Unlock()
 	switch {
+	case loading:
+		state = styleDim.Render("reading from Loki…")
+	case t.past:
+		state = styleOK.Render("● past logs") + styleDim.Render(" · r reads them again")
 	case streams == 0:
 		state = styleWarn.Render("no pods selected")
 	case ended >= streams && t.previous:
@@ -834,6 +886,12 @@ func (t *logTab) lines(m *Model, w, h int, focused bool) []string {
 	if len(out) == 1 {
 		if t.filterText != "" && t.count() > 0 {
 			out = append(out, styleDim.Render(" no line matches the filter"))
+		} else if t.past {
+			msg := " Loki has no logs for " + t.span.String() + ": T goes further back"
+			if loading {
+				msg = ""
+			}
+			out = append(out, styleDim.Render(msg))
 		} else if streams > 0 && ended < streams {
 			out = append(out, styleDim.Render(" waiting for logs…"))
 		} else {

@@ -1,0 +1,188 @@
+# Broken on purpose, for the live tests of cluster_features_test.go.
+apiVersion: v1
+kind: Namespace
+metadata: {name: lab}
+---
+# A service and an ingress that do not work.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: lab}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api, tier: back}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: http
+        image: busybox:1.37
+        command: [sh, -c, "mkdir -p /www && echo ok > /www/index.html && httpd -f -p 8080 -h /www"]
+        ports: [{name: http, containerPort: 8080}]
+        readinessProbe: {httpGet: {path: /, port: http}, periodSeconds: 2}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api-ok, namespace: lab}
+spec: {selector: {app: api}, ports: [{port: 80, targetPort: http}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api-ghost, namespace: lab}
+spec: {selector: {app: api, tier: front}, ports: [{port: 80, targetPort: http}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api-wrongport, namespace: lab}
+spec: {selector: {app: api}, ports: [{port: 80, targetPort: metrics}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: shop, namespace: lab}
+spec:
+  ingressClassName: nope
+  tls: [{hosts: [shop.example.test], secretName: missing-tls}]
+  rules:
+  - host: shop.example.test
+    http:
+      paths:
+      - {path: /, pathType: Prefix, backend: {service: {name: api-ok, port: {number: 80}}}}
+      - {path: /old, pathType: Prefix, backend: {service: {name: gone, port: {number: 80}}}}
+      - {path: /odd, pathType: Prefix, backend: {service: {name: api-ok, port: {number: 9999}}}}
+---
+# Budgets that hold a drain back, all on the first worker.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: guarded, namespace: lab}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: guarded}}
+  template:
+    metadata: {labels: {app: guarded}}
+    spec:
+      nodeSelector: {kubernetes.io/hostname: kscope-test-worker}
+      terminationGracePeriodSeconds: 1
+      containers: [{name: c, image: "registry.k8s.io/pause:3.10"}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: guarded, namespace: lab}
+spec: {maxUnavailable: 0, selector: {matchLabels: {app: guarded}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: steady, namespace: lab}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: steady}}
+  template:
+    metadata: {labels: {app: steady}}
+    spec:
+      nodeSelector: {kubernetes.io/hostname: kscope-test-worker}
+      terminationGracePeriodSeconds: 1
+      containers: [{name: c, image: "registry.k8s.io/pause:3.10"}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: steady, namespace: lab}
+spec: {minAvailable: 2, selector: {matchLabels: {app: steady}}}
+---
+# A rollout that breaks what worked: the test makes revision 2, which crashes.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: shop-config, namespace: lab}
+data: {MODE: one}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: shop, namespace: lab}
+spec:
+  replicas: 1
+  strategy: {rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+  selector: {matchLabels: {app: shop}}
+  template:
+    metadata: {labels: {app: shop}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: app
+        image: busybox:1.37
+        command: [sh, -c, "echo started; sleep 100000"]
+        envFrom: [{configMapRef: {name: shop-config}}]
+---
+# Locked in by network policies, with DNS forgotten.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: locked, namespace: lab}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: locked}}
+  template:
+    metadata: {labels: {app: locked}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: c
+        image: busybox:1.37
+        command: [sh, -c, "httpd -f -p 8080"]
+        ports: [{name: http, containerPort: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: lock, namespace: lab}
+spec:
+  podSelector: {matchLabels: {app: locked}}
+  policyTypes: [Ingress, Egress]
+  ingress: [{from: [{podSelector: {matchLabels: {app: api}}}], ports: [{port: http}]}]
+  egress: [{to: [{ipBlock: {cidr: 0.0.0.0/0}}], ports: [{port: 443}]}]
+---
+# Uses more than it asks for, and is throttled.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: hog, namespace: lab}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: hog}}
+  template:
+    metadata: {labels: {app: hog}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: c
+        image: busybox:1.37
+        command: [sh, -c, 'x=$(head -c 30000000 /dev/zero | tr "\0" a); while :; do :; done']
+        resources: {requests: {cpu: 5m, memory: 8Mi}, limits: {cpu: 100m, memory: 200Mi}}
+---
+# Killed for its memory.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: oom, namespace: lab}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: oom}}
+  template:
+    metadata: {labels: {app: oom}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: c
+        image: busybox:1.37
+        command: [sh, -c, "sleep 20; tail /dev/zero"]
+        resources: {requests: {memory: 16Mi}, limits: {memory: 32Mi}}
+---
+# Crashes after printing what must not leave the machine.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: leaky, namespace: lab}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: leaky}}
+  template:
+    metadata: {labels: {app: leaky}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+      - name: app
+        image: busybox:1.37
+        env: [{name: API_SECRET, value: env-value-must-not-leak}]
+        command: [sh, -c, 'echo "connecting to postgres://app:hunter2-db@db:5432/shop"; echo "login password=hunter2-pw ok"; echo "Authorization: Bearer abcdef0123456789abcdef"; echo "fatal: cannot reach the database"; exit 3']

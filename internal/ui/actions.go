@@ -106,7 +106,11 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	as = append(as,
 		action{id: "events", keys: []string{"v"}, label: "Events", need: need("list", eventsResource, ""), run: (*Model).openEvents},
 		action{id: "related", keys: []string{"r"}, label: "Related objects", run: (*Model).openRelated},
+		action{id: "report", keys: []string{"X"}, label: "Incident report (Markdown)", run: (*Model).openReport},
 	)
+	if hasNetworkAccess(r) {
+		as = append(as, networkAccessAction(ns))
+	}
 	if r.Is("", "serviceaccounts") {
 		as = append(as, action{id: "permissions", keys: []string{"p"}, label: "Permissions (RBAC)", hint: true, run: (*Model).serviceAccountAccess})
 	}
@@ -118,6 +122,9 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	}
 	if hasMetrics(r) {
 		as = append(as, action{id: "metrics", keys: []string{"M"}, label: "Metrics", hint: true, run: (*Model).openMetrics})
+	}
+	if r.CanSize() {
+		as = append(as, action{id: "sizing", keys: []string{"u"}, label: "Requests and limits: suggestions", run: (*Model).openSizing})
 	}
 	if r.Is("", "nodes") {
 		as = append(as, action{id: "top-pods", keys: []string{"T"}, label: "Top pods on node", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {

@@ -37,6 +37,15 @@ type DrainPlan struct {
 	Evict    []string // "namespace/pod"
 	Ignored  []string // DaemonSet, mirror and finished pods (with the reason)
 	Problems []string // pods that stop the drain with these options
+
+	problemPods []corev1.Pod // the pods behind Problems, which "drain anyway" would evict
+
+	// PodDisruptionBudgets that hold pods back (advice only: they never make
+	// the drain need force, and evictions still go through the Eviction API).
+	Budgets          []BudgetHold
+	BudgetConflicts  []BudgetConflict
+	BudgetsInvalid   []string // budgets with an unreadable selector (not checked)
+	BudgetsUnchecked string   // why the budgets could not be listed (empty when they were)
 }
 
 // drainPods sorts the pods of node into those to evict, those left alone,
@@ -69,10 +78,12 @@ func (c *Client) drainPods(ctx context.Context, node string, o DrainOptions) ([]
 		finished := p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
 		if ctrl == nil && !finished && !o.Force {
 			plan.Problems = append(plan.Problems, id+": not managed by a controller (force deletes it for good)")
+			plan.problemPods = append(plan.problemPods, p)
 			continue
 		}
 		if !finished && !o.DeleteEmptyDirData && hasEmptyDir(p) {
 			plan.Problems = append(plan.Problems, id+": uses emptyDir storage (its data would be lost)")
+			plan.problemPods = append(plan.problemPods, p)
 			continue
 		}
 		evict = append(evict, p)
@@ -94,7 +105,11 @@ func hasEmptyDir(p corev1.Pod) bool {
 
 // PlanDrain lists the pods a drain of node would evict, and what stops it.
 func (c *Client) PlanDrain(ctx context.Context, node string, o DrainOptions) (DrainPlan, error) {
-	_, plan, err := c.drainPods(ctx, node, o)
+	evict, plan, err := c.drainPods(ctx, node, o)
+	if err == nil {
+		// the dialog may also offer to evict the problem pods: check them too
+		c.planBudgets(ctx, append(evict, plan.problemPods...), &plan)
+	}
 	return plan, err
 }
 
@@ -269,6 +284,8 @@ type Revision struct {
 	Name    string // the ReplicaSet or ControllerRevision
 	// Template is its pod template as YAML, to compare revisions.
 	Template string
+
+	meta metav1.ObjectMeta // of the ReplicaSet or ControllerRevision
 }
 
 // Rollbackable reports whether a rollout history applies.
@@ -302,7 +319,7 @@ func (c *Client) Revisions(ctx context.Context, r Resource, ns, name string) ([]
 			out = append(out, Revision{
 				Number: n, Current: rs.Annotations[revisionAnnotation] == cur,
 				Created: rs.CreationTimestamp.Time, Images: images(rs.Spec.Template.Spec),
-				Cause: rs.Annotations[changeCause], Name: rs.Name, Template: deploymentTemplate(&rs),
+				Cause: rs.Annotations[changeCause], Name: rs.Name, Template: deploymentTemplate(&rs), meta: rs.ObjectMeta,
 			})
 		}
 	case "statefulsets.apps", "daemonsets.apps":
@@ -323,7 +340,7 @@ func (c *Client) Revisions(ctx context.Context, r Resource, ns, name string) ([]
 			if !ownedBy(cr.OwnerReferences, string(obj.GetUID())) {
 				continue
 			}
-			rev := Revision{Number: cr.Revision, Created: cr.CreationTimestamp.Time, Name: cr.Name, Cause: cr.Annotations[changeCause]}
+			rev := Revision{Number: cr.Revision, Created: cr.CreationTimestamp.Time, Name: cr.Name, Cause: cr.Annotations[changeCause], meta: cr.ObjectMeta}
 			rev.Images, rev.Template = revisionImages(cr.Data.Raw), revisionTemplate(cr.Data.Raw)
 			rev.Current = curName != "" && cr.Name == curName
 			newest = max(newest, cr.Revision)

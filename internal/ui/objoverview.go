@@ -61,6 +61,7 @@ func objectButtons(d *dashTab) []button {
 			return nil
 		}})
 	}
+	bs = append(bs, button{label: "report", act: func(m *Model) tea.Cmd { return m.openReport(r, row) }})
 	return append(bs, button{label: "actions ▾", act: func(m *Model) tea.Cmd { return m.openActionMenuFor(r, row, -1, -1) }})
 }
 
@@ -103,6 +104,7 @@ func (d *dashTab) objectHints(m *Model) []string {
 
 // loadObject makes the sections of an object's overview.
 func loadObject(r kube.Resource, ns, name string) dashLoader {
+	seen := &kube.ConfigTimes{} // as long as the tab is open
 	return func(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		rep, err := env.c.Report(ctx, r, ns, name)
 		if apierrors.IsNotFound(err) {
@@ -119,7 +121,8 @@ func loadObject(r kube.Resource, ns, name string) dashLoader {
 				}
 			}
 		}
-		return objectSections(env.catalog, r, rep, usage, time.Now()), nil
+		secs := objectSections(env.catalog, r, rep, usage, time.Now())
+		return slices.Insert(secs, 1, changesSection(ctx, env, r, rep, seen)...), nil
 	}
 }
 
@@ -148,6 +151,10 @@ func objectSections(cat *kube.Catalog, r kube.Resource, rep *kube.ObjectReport, 
 		secs = append(secs, workloadSection(cat, rep), jobsSection(cat, rep))
 	case r.HasPods():
 		secs = append(secs, workloadSection(cat, rep), podsSection(cat, rep))
+	case rep.Service != nil:
+		secs = append(secs, serviceSections(cat, rep.Service)...)
+	case rep.Ingress != nil:
+		secs = append(secs, ingressSections(cat, ns, rep.Ingress, now)...)
 	default:
 		secs = append(secs, conditionsSection(rep))
 	}
@@ -173,7 +180,7 @@ func diagnosisSection(cat *kube.Catalog, ns string, rep *kube.ObjectReport) dash
 		l := dashLine{text: text, wrap: true}
 		if f.Name != "" {
 			if fr, ok := resourceOfKind(cat, f.Kind); ok && !strings.HasSuffix(f.Title, "does not exist") {
-				l.act = openObject(fr, ns, f.Name)
+				l.act = openFound(fr, ns, f.Name)
 			}
 		} else if len(f.Pods) > 0 {
 			l.act = openObject(podsIn(cat), ns, f.Pods[0])
@@ -183,8 +190,14 @@ func diagnosisSection(cat *kube.Catalog, ns string, rep *kube.ObjectReport) dash
 			sec.lines = append(sec.lines, dashLine{text: "  " + styleDim.Render(cleanLine(strings.ReplaceAll(f.Detail, "\n", " "))), wrap: true})
 		}
 	}
-	if len(sec.lines) == 0 {
+	unread := rep.NotRead()
+	if len(sec.lines) == 0 && len(unread) == 0 {
 		sec.lines = []dashLine{{text: styleOK.Render("✓ nothing wrong found")}}
+	} else if len(sec.lines) == 0 {
+		sec.lines = []dashLine{{text: "· nothing wrong found in what could be read"}}
+	}
+	for _, u := range unread {
+		sec.lines = append(sec.lines, dashLine{text: styleWarn.Render("! ") + "Not checked: " + u.What + styleDim.Render(" ("+u.Why()+")"), wrap: true})
 	}
 	return sec
 }
@@ -565,6 +578,13 @@ var podUIDRe = regexp.MustCompile(`_[a-z0-9-]+\([0-9a-f-]{36}\)`)
 
 func eventsSection(rep *kube.ObjectReport) dashSection {
 	sec := dashSection{title: "Events"}
+	if why := rep.EventsUnread(); why != "" {
+		text := "could not be read: "
+		if len(rep.Events) > 0 {
+			text = "some could not be read: "
+		}
+		sec.lines = append(sec.lines, dashLine{text: styleWarn.Render("! ") + text + why, wrap: true})
+	}
 	for i, e := range rep.Events {
 		if i == 15 {
 			sec.lines = append(sec.lines, dashLine{text: styleDim.Render(fmt.Sprintf("… and %d more: v lists those of the object", len(rep.Events)-i))})

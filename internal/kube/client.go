@@ -82,6 +82,8 @@ type Client struct {
 	// Perms caches what the user is allowed to do (SelfSubjectAccessReview).
 	Perms *Permissions
 
+	user string // its name in the kubeconfig: reports leave it out
+
 	// exec replaces the remote execution of commands in tests.
 	exec func(ctx context.Context, command []string, stdin io.Reader, stdout, stderr io.Writer) error
 }
@@ -135,6 +137,7 @@ func (k *Kubeconfig) Connect(context string, readOnly bool) (*Client, error) {
 		Mapper:   restmapper.NewDeferredDiscoveryRESTMapper(disc),
 		Metrics:  mc,
 		Perms:    &Permissions{},
+		user:     raw.Contexts[context].AuthInfo,
 	}, nil
 }
 

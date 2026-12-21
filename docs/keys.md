@@ -8,7 +8,7 @@ Press `?` inside Periscope for the full list.
 | Sidebar | `↑↓` move · `←→` collapse/expand · `enter` open · `o` open in a new tab · `/` filter |
 | Overview & extensions | sidebar *Cluster* → Overview, Top Nodes, Top Pods · sidebar *Extensions* · `:` lists them too |
 | Metrics | `M` on a pod, workload or node · `-`/`+` time range · `T` on a node: its top pods |
-| Lists | `enter` overview of a pod or workload, describe of the rest (on a namespace: use it; on a CRD: list it) · `V` overview · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `i` change image · `z` pause/resume rollouts · `F` files · `Q` database client · `v` events · `r` related objects · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
+| Lists | `enter` overview of a pod or workload, describe of the rest (on a namespace: use it; on a CRD: list it) · `V` overview · `a` or right click: actions · `d` describe · `y` YAML · `e` edit · `E` edit in `$EDITOR` · `N` new · `Y` duplicate · `l` logs · `s` shell · `b` debug container · `f` port-forward · `S` scale · `R` restart · `h` rollout history/undo · `i` change image · `z` pause/resume rollouts · `F` files · `Q` database client · `v` events · `r` related objects · `t` allowed traffic (pods, workloads) · `u` suggested requests and limits · `X` incident report · `ctrl+y` copy the name · `ctrl+d` delete · `/` filter · `w` wide · `←→` scroll sideways · `o`/`O` sort |
 | Overview of an object | `↑↓` select a line · `enter` open it · `l`/`s` on a pod: its logs, a shell · `d` describe · every key of the lists · `ctrl+r` refresh |
 | Marked rows | `space` mark · `ctrl+a` all · `ctrl+d` delete · `R` restart · `S` scale · `C`/`U` cordon/uncordon · `a` menu · `esc` unmark |
 | Files | `enter` open · `e` edit · `E` edit in `$EDITOR` · `backspace` up · `d` download · `u` upload · `+` new directory · `ctrl+d` delete · `ctrl+y` copy the path · `r` refresh |
@@ -18,6 +18,8 @@ Press `?` inside Periscope for the full list.
 | Kyverno | `K` on any object: its policy results · `F` on a policy: Audit ⇄ Enforce |
 | Flux, ESO, KEDA objects | `R` reconcile / force sync · `S` suspend / pause · `U` resume |
 | Argo CD applications | `enter` open · `R` sync · `u` refresh · `U` hard refresh · `=` differences |
+| Incident report | `ctrl+y` copy · `ctrl+s` save to a file · `L` with or without the logs · `r` read again · `/` search · `w` wrap |
+| API deprecations | `enter` open the object or the Helm release · `o` on a Helm line: the object · `r` read again |
 | Dashboards, charts, top | `r` refresh now · `i` interval of the automatic refresh |
 | Helm releases | `enter` summary · `v` values · `y` manifest · `h` history · `R` rollback · `ctrl+d` uninstall |
 | Editor (YAML, edit, new) | vim keys · `K` explain the field · `ctrl+space` complete · `:w` show the diff and apply · `:w!` apply · `:diff` diff only · `:check` dry run · `"+y` yank to the clipboard · `:clip` copy the last yank · `:q`/`:q!` close · `:e!` reload · `:edit` edit a view · `ctrl+g` then a Periscope key |

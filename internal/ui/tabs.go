@@ -32,6 +32,8 @@ func tabMode(t tab) string {
 		return "LIST"
 	case *textTab:
 		return t.mode()
+	case *reportTab:
+		return "REPORT"
 	case *logTab:
 		return "LOGS"
 	case *termTab:

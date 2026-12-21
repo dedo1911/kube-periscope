@@ -126,6 +126,9 @@ func (m *Model) onProm(msg promMsg) tea.Cmd {
 		if tt, ok := tb.(*topTab); ok {
 			cmds = append(cmds, tt.fetch(m))
 		}
+		if d, ok := tb.(*dashTab); ok && strings.HasPrefix(d.dashKey, sizingKey) {
+			cmds = append(cmds, refetch(m, d))
+		}
 	}
 	return tea.Batch(cmds...)
 }

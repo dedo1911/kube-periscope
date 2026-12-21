@@ -59,7 +59,7 @@ func TestClusterProtectedContext(t *testing.T) {
 	if _, err := pods.Create(ctx, doomed, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	a.list("(po)", "kscope-doomed") // the list, not the top pods
+	a.list("(po)", "kscope-doomed")        // the list, not the top pods
 	a.keys("a", "\x1b[A", "\x1b[A", enter) // the last but one of the menu
 	a.see("Force delete pod/kscope-doomed", "Type kscope-doomed to confirm")
 	a.keys("kscope-doomed", enter)

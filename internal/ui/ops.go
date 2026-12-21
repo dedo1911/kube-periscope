@@ -60,6 +60,7 @@ func drainMessage(node string, plan kube.DrainPlan) string {
 			b.WriteString("\n  • " + p)
 		}
 	}
+	b.WriteString(budgetLines(plan))
 	return b.String()
 }
 

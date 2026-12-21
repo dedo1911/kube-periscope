@@ -68,6 +68,7 @@ type dashTab struct {
 	err      error
 	updated  time.Time
 	obj      *dashObj // the object it is about, nil: none
+	onClose  func()   // runs when the tab is closed (stops a read in progress)
 
 	flatW    int // width the lines were wrapped to
 	flat     []dashLine
@@ -94,8 +95,8 @@ func (m *Model) openDash(key, name string, load dashLoader, optBtns func(t *dash
 	if key == "overview" {
 		d.def = overviewInterval
 	}
-	if strings.HasPrefix(key, "whocan:") || strings.HasPrefix(key, "subject:") {
-		d.def = 0 // roles change rarely, and all of them are read
+	if strings.HasPrefix(key, "whocan:") || strings.HasPrefix(key, "subject:") || key == deprecationsView {
+		d.def = 0 // roles change rarely, and all of them are read; so are the objects and releases of deprecations
 	}
 	m.addTab(d)
 	if !m.promChecked {
@@ -167,7 +168,11 @@ func (d *dashTab) flatten() {
 
 func (d *dashTab) id() int       { return d.tabID }
 func (d *dashTab) title() string { return d.name }
-func (d *dashTab) close()        {}
+func (d *dashTab) close() {
+	if d.onClose != nil {
+		d.onClose()
+	}
+}
 
 func (d *dashTab) boxTitle(m *Model) string {
 	s := d.name

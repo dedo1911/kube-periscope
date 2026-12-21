@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -394,7 +395,12 @@ func requiredRefs(s corev1.PodSpec) []podRef {
 // claims a pod needs that do not exist, and for claims without a volume.
 // What the user may not read is not reported.
 func (c *Client) MissingRefs(ctx context.Context, ns string, s corev1.PodSpec) []Finding {
-	var out []Finding
+	out, _ := c.missingRefs(ctx, ns, s)
+	return out
+}
+
+// missingRefs also tells what could not be read.
+func (c *Client) missingRefs(ctx context.Context, ns string, s corev1.PodSpec) (out []Finding, unread []Unread) {
 	for _, r := range requiredRefs(s) {
 		var err error
 		has := func(string) bool { return true }
@@ -432,6 +438,7 @@ func (c *Client) MissingRefs(ctx context.Context, ns string, s corev1.PodSpec) [
 			continue
 		}
 		if err != nil {
+			unread = append(unread, Unread{r.kind + " " + r.name + ", which the pod needs", err})
 			continue
 		}
 		for _, k := range r.keys {
@@ -440,7 +447,7 @@ func (c *Client) MissingRefs(ctx context.Context, ns string, s corev1.PodSpec) [
 			}
 		}
 	}
-	return out
+	return out, unread
 }
 
 // eventsOf lists the events about an object, the latest first.
@@ -467,6 +474,13 @@ func sortEvents(es []corev1.Event) {
 type PodReport struct {
 	Pod      corev1.Pod
 	Findings []Finding
+	Unread   []Unread // of what it refers to
+}
+
+// Unread is a part of a report that could not be read, and why.
+type Unread struct {
+	What string
+	Err  error
 }
 
 // Status is the pod's status, as in the relations view.
@@ -495,6 +509,51 @@ type ObjectReport struct {
 	Events   []corev1.Event // the latest first
 	// UsedBy are the pods that keep a claim from being deleted.
 	UsedBy []string
+
+	Service *ServiceReport // of a service
+	Ingress *IngressReport // of an ingress
+
+	// Unread are the parts left out because they could not be read.
+	Unread []Unread
+}
+
+// Why says why it could not be read, without the words of the error: they
+// name the API server and the user.
+func (u Unread) Why() string { return readProblem(u.Err) }
+
+// EventsUnread says why the events could not be read, "": they were.
+func (rep *ObjectReport) EventsUnread() string {
+	for _, u := range rep.Unread {
+		if u.What == unreadEvents || u.What == unreadPodEvents {
+			return u.Why()
+		}
+	}
+	return ""
+}
+
+const (
+	unreadEvents    = "the events"
+	unreadPodEvents = "the events of the pods"
+)
+
+// NotRead are the parts that could not be read, but for those a finding
+// already tells of.
+func (rep *ObjectReport) NotRead() []Unread {
+	var out []Unread
+	for _, u := range rep.Unread {
+		told := slices.ContainsFunc(rep.Findings, func(f Finding) bool { return f.Title == "Not checked: "+u.What }) ||
+			slices.ContainsFunc(out, func(o Unread) bool { return o.What == u.What })
+		if !told {
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func (rep *ObjectReport) unread(what string, err error) {
+	if err != nil {
+		rep.Unread = append(rep.Unread, Unread{what, err})
+	}
 }
 
 // HasPods reports whether the overview of r is about its pods.
@@ -502,14 +561,16 @@ func (r Resource) HasPods() bool { return r.Is("", "pods") || podTemplated(r) }
 
 // Report gathers the overview of an object: its state, what is wrong with
 // it and its pods, the last words of a container that crashed, its events.
-// What the user may not read is left out.
+// What the user may not read is left out. When it fails after reading the
+// object itself, what is known so far comes with the error.
 func (c *Client) Report(ctx context.Context, r Resource, ns, name string) (*ObjectReport, error) {
 	obj, err := c.Get(ctx, r, ns, name)
 	if err != nil {
 		return nil, err
 	}
 	rep := &ObjectReport{Object: obj}
-	rep.Events, _ = c.eventsOf(ctx, ns, r.Kind, name, string(obj.GetUID()))
+	rep.Events, err = c.eventsOf(ctx, ns, r.Kind, name, string(obj.GetUID()))
+	rep.unread(unreadEvents, err)
 	now := time.Now()
 	switch {
 	case r.Is("", "pods"):
@@ -521,7 +582,9 @@ func (c *Client) Report(ctx context.Context, r Resource, ns, name string) (*Obje
 		rep.Findings = rep.Pods[0].Findings
 	case r.Is("batch", "cronjobs"):
 		rep.Findings = diagnoseObject(obj, rep.Events)
-		if l, err := c.Core.BatchV1().Jobs(ns).List(ctx, metav1.ListOptions{}); err == nil {
+		l, err := c.Core.BatchV1().Jobs(ns).List(ctx, metav1.ListOptions{})
+		rep.unread("the jobs", err)
+		if err == nil {
 			for i := range l.Items {
 				if !ownedBy(l.Items[i].OwnerReferences, string(obj.GetUID())) {
 					continue
@@ -543,12 +606,24 @@ func (c *Client) Report(ctx context.Context, r Resource, ns, name string) (*Obje
 	case podTemplated(r):
 		rep.Findings = diagnoseObject(obj, rep.Events)
 		if err := c.reportPods(ctx, r, rep, now); err != nil {
+			return rep, err
+		}
+	case r.Is("", "services"):
+		rep.Findings = diagnoseObject(obj, rep.Events)
+		if err := c.reportService(ctx, rep, now); err != nil {
+			return nil, err
+		}
+	case r.Is("networking.k8s.io", "ingresses"):
+		rep.Findings = diagnoseObject(obj, rep.Events)
+		if err := c.reportIngress(ctx, rep, now); err != nil {
 			return nil, err
 		}
 	default:
 		rep.Findings = diagnoseObject(obj, rep.Events)
 		if r.Is("", "persistentvolumeclaims") && obj.GetDeletionTimestamp() != nil {
-			if l, err := c.Core.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{}); err == nil {
+			l, err := c.Core.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{})
+			rep.unread("the pods that use the claim", err)
+			if err == nil {
 				for _, p := range l.Items {
 					if slices.ContainsFunc(p.Spec.Volumes, func(v corev1.Volume) bool {
 						return v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == name
@@ -560,7 +635,11 @@ func (c *Client) Report(ctx context.Context, r Resource, ns, name string) (*Obje
 		}
 	}
 	sortFindings(rep.Findings)
-	rep.Output = c.lastOutput(ctx, rep.Pods)
+	for _, pr := range rep.Pods {
+		rep.Unread = append(rep.Unread, pr.Unread...)
+	}
+	rep.Output, err = c.lastOutput(ctx, rep.Pods, outputLines)
+	rep.unread("the last output of the container that ended badly", err)
 	return rep, nil
 }
 
@@ -583,7 +662,9 @@ func (c *Client) reportPods(ctx context.Context, r Resource, rep *ObjectReport, 
 	})
 	byPod := map[string][]corev1.Event{}
 	if len(pods) > 0 {
-		if evs, err := c.Core.CoreV1().Events(ns).List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.kind=Pod"}); err == nil {
+		evs, err := c.Core.CoreV1().Events(ns).List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.kind=Pod"})
+		rep.unread(unreadPodEvents, err)
+		if err == nil {
 			for _, e := range evs.Items {
 				byPod[e.InvolvedObject.Name] = append(byPod[e.InvolvedObject.Name], e)
 			}
@@ -666,10 +747,11 @@ func podStarted(p *corev1.Pod) bool {
 
 func (c *Client) reportPod(ctx context.Context, p corev1.Pod, events []corev1.Event, refs bool, now time.Time) PodReport {
 	var missing []Finding
+	var unread []Unread
 	if refs && !podStarted(&p) {
-		missing = c.MissingRefs(ctx, p.Namespace, p.Spec)
+		missing, unread = c.missingRefs(ctx, p.Namespace, p.Spec)
 	}
-	return PodReport{Pod: p, Findings: DiagnosePod(&p, events, missing, now)}
+	return PodReport{Pod: p, Findings: DiagnosePod(&p, events, missing, now), Unread: unread}
 }
 
 // mergeFinding adds a pod's finding to those of its workload; the same one
@@ -756,9 +838,11 @@ func podTemplatedKind(kind string) bool {
 // outputLines is how much of a crashed container's output is shown.
 const outputLines = 15
 
+var errLogsGone = errors.New("the node does not have the logs any more")
+
 // lastOutput reads the end of the logs of the first container that ended
 // badly: what it wrote before dying usually says why.
-func (c *Client) lastOutput(ctx context.Context, pods []PodReport) *Output {
+func (c *Client) lastOutput(ctx context.Context, pods []PodReport, n int) (*Output, error) {
 	for _, pr := range pods {
 		if pr.Pod.DeletionTimestamp != nil {
 			continue
@@ -772,17 +856,17 @@ func (c *Client) lastOutput(ctx context.Context, pods []PodReport) *Output {
 			default:
 				continue
 			}
-			rc, err := c.Logs(ctx, pr.Pod.Namespace, pr.Pod.Name, LogOptions{Container: s.Name, Previous: previous, TailLines: outputLines})
+			rc, err := c.Logs(ctx, pr.Pod.Namespace, pr.Pod.Name, LogOptions{Container: s.Name, Previous: previous, TailLines: int64(n)})
 			if err != nil {
-				return nil // forbidden, or the node has already removed it
+				return nil, err // forbidden, or the node has already removed it
 			}
 			defer rc.Close()
-			lines := readLines(rc, outputLines)
+			lines := readLines(rc, n)
 			if len(lines) == 1 && strings.HasPrefix(lines[0], "unable to retrieve container logs for ") {
-				return nil // the kubelet's own words, in place of the logs
+				return nil, errLogsGone // the kubelet's own words, in place of the logs
 			}
-			return &Output{Pod: pr.Pod.Name, Container: s.Name, Previous: previous, Lines: lines}
+			return &Output{Pod: pr.Pod.Name, Container: s.Name, Previous: previous, Lines: lines}, nil
 		}
 	}
-	return nil
+	return nil, nil
 }

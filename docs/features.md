@@ -17,6 +17,22 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   open its logs and a shell, and every key of the lists works here too. `d`
   is still kubectl's describe, here and in the lists; any other object has an
   overview with `V`.
+- **What changed?** On a deployment, statefulset or daemonset, and on their
+  pods, the overview tells when the current revision was rolled out and what
+  differs from the previous one: images first, then variables (only their
+  names), resources, probes, command and volumes. It says when the problems
+  started after the rollout: a hint, not a proof. It also lists the config maps
+  and secrets updated after the pods started, which may still use the old
+  values. `enter` opens the full diff, which does show the values written in
+  the pod template, or the rollout history to undo it.
+- **Overview of a service or ingress** (`V`): why "the pods are green but the
+  service does not answer". For a service: a selector that matches no pods,
+  pods that are not ready and why, a target port the containers do not have, a
+  load balancer without an address, and its endpoints. For an ingress:
+  services, ports and TLS secrets that do not exist, services with no ready
+  endpoints, certificates that expired, expire soon or do not fit the hosts, a
+  missing class, and where every host and path goes. What you may not read is
+  listed as "not checked".
 - **Stuck in Terminating**: the overview shows which finalizers hold the
   object and what each one waits for, the pods that still use a claim, and
   what is left in a namespace. `enter` on a finalizer removes it, after
@@ -27,6 +43,22 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   maps, secrets, claims and service account it uses, who uses a config map
   or secret, ingresses routing to a service, the node a pod runs on, the PV
   of a claim, HPAs; every line can be opened or acted on.
+- **Allowed traffic** (`t` on a pod or workload): who can reach it and what it
+  can reach by the network policies, in plain words, with what each rule
+  matches right now. It warns about the usual mistakes, such as DNS left out of
+  the outgoing rules. The policies of Cilium, Calico, Antrea and the
+  AdminNetworkPolicy are not evaluated: when some may apply, the page names
+  them and says that the answer is incomplete.
+- **Incident report** (`X`, or *report* in an overview): one Markdown document
+  for an issue or a chat, with the diagnosis, what the last rollout changed,
+  containers, pods, endpoints or routes, the latest events and the last output
+  of what crashed. It opens in a tab to be read first; then `ctrl+y` copies it,
+  `ctrl+s` saves it and `L` leaves the logs out. Periscope sends it nowhere. It
+  never takes the data of secrets, the values of variables, annotations, the
+  address of the API server or your user. What looks like a credential in logs
+  and messages is replaced with `[REDACTED]` and counted, but some can be
+  missed: **read the report before sharing it**. Names of contexts, nodes and
+  hosts, and pod addresses, stay in it.
 - **Events of one object** (`v`): a live list of just its events.
 
 ## Browsing
@@ -153,7 +185,9 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   Eviction API, so PodDisruptionBudgets are respected (refused evictions are
   retried); DaemonSet and static pods stay. The confirmation lists what will
   be evicted and what blocks a normal drain (pods without a controller,
-  emptyDir data); progress is shown live in a tab.
+  emptyDir data), and the PodDisruptionBudgets that will hold pods back: those
+  that allow no eviction now, or never will, and the pods covered by more than
+  one, which are always refused. Progress is shown live in a tab.
 - **Rollout history and undo** (`h`) for deployments, statefulsets and
   daemonsets: revisions with their images and change cause; pick one to see
   what changes in the pod template, then roll back to it.
@@ -199,6 +233,20 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   without it, CPU, memory and network are sampled live from the kubelet.
 - **Top Pods** (optionally on one node) and **Top Nodes**: usage against
   limits and allocatable, requests, pods per node, network and disk rates.
+- **Suggestions for requests and limits** (`u` on a deployment, statefulset or
+  daemonset): for each container what it has now, what it used in the last 7
+  days over all the pods of the workload, and a value to use with the reason.
+  A CPU limit is never suggested, and nothing is lowered with less than a day
+  of data. It warns when an autoscaler targets the workload. *Edit with these
+  values…* opens the editor with the values filled in: nothing is applied until
+  you save, with the usual diff. It needs Prometheus with the container metrics
+  (cAdvisor); OOM kills also need kube-state-metrics.
+- **API deprecations** (sidebar *Cluster*, or `:`): what may break when the
+  cluster is upgraded. The deprecated Kubernetes APIs still in use, grouped by
+  the release that removes them, with the replacement. It reads the manifests
+  of the Helm releases, the versions that clients wrote the objects with, and
+  the API server's metric of deprecated requests, and says which of them it
+  could not read. `r` reads again.
 - **Overview** dashboard: capacity, nodes, pods with problems, workloads not
   available, recent warning events, firing alerts.
 - **Automatic refresh** of the overview, dashboards, charts, Helm releases and

@@ -259,7 +259,7 @@ var actionIDs = map[string]bool{
 	"duplicate-context": true, "edit-kubeconfig": true,
 	"bastion-add": true, "bastion-connect": true, "bastion-stop": true, "bastion-remove": true,
 	"files": true, "file-download": true, "file-delete": true, "file-edit": true, "file-edit-external": true, "db-client": true, "set-image": true,
-	"overview": true, "force-delete": true, "pause": true, "resize": true, "edit-decoded": true, "past-logs": true, "permissions": true,
+	"overview": true, "force-delete": true, "pause": true, "resize": true, "edit-decoded": true, "past-logs": true, "permissions": true, "network-access": true, "sizing": true, "report": true,
 	"argo-sync": true, "argo-refresh": true, "argo-hard-refresh": true, "argo-diff": true,
 	"plugin-info": true, "plugin-install": true, "plugin-upgrade": true, "plugin-homepage": true, "plugin-uninstall": true,
 }

@@ -82,7 +82,7 @@ func TestCauseText(t *testing.T) {
 }
 
 func fields(at time.Time, raw string) metav1.ManagedFieldsEntry {
-	return metav1.ManagedFieldsEntry{Manager: "m", Operation: "Update", Time: &metav1.Time{Time: at}, FieldsV1: &metav1.FieldsV1{Raw: []byte(raw)}}
+	return metav1.ManagedFieldsEntry{Manager: "m", Operation: "Update", Time: &metav1.Time{Time: at}, FieldsV1: metav1.NewFieldsV1(raw)}
 }
 
 func TestRolloutTime(t *testing.T) {

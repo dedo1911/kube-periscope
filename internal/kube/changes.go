@@ -262,7 +262,7 @@ func hasField(f metav1.ManagedFieldsEntry, names ...string) bool {
 		return false
 	}
 	var top map[string]json.RawMessage
-	if json.Unmarshal(f.FieldsV1.Raw, &top) != nil {
+	if json.Unmarshal(f.FieldsV1.GetRawBytes(), &top) != nil {
 		return false
 	}
 	return slices.ContainsFunc(names, func(n string) bool { _, ok := top["f:"+n]; return ok })

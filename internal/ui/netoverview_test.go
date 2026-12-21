@@ -32,11 +32,18 @@ func TestE2EServiceAndIngressOverview(t *testing.T) {
 	fakeCluster(t, m, crashingPod("web-1"), svc, slice, ing, &networkingv1.IngressClass{ObjectMeta: metav1.ObjectMeta{Name: class}})
 	showList(m, ingRes, kube.Row{Name: "site", Namespace: "default", Cells: []string{"site"}})
 
-	// enter still describes: the overview is on V
-	if a := findAction(m, ingRes, kube.Row{Name: "site", Namespace: "default"}, "enter"); a != nil && a.id == "overview" {
-		t.Error("enter opens the overview of an ingress")
+	// enter opens the overview of any object, unless enter does something else there
+	for _, c := range []struct {
+		r  kube.Resource
+		id string
+	}{{ingRes, "overview"}, {kube.Resource{Version: "v1", Name: "configmaps", Kind: "ConfigMap", Namespaced: true}, "overview"},
+		{kube.Resource{Version: "v1", Name: "namespaces", Kind: "Namespace"}, "use-namespace"},
+		{kube.Resource{Group: "apiextensions.k8s.io", Version: "v1", Name: "customresourcedefinitions", Kind: "CustomResourceDefinition"}, "show-resources"}} {
+		if a := findAction(m, c.r, kube.Row{Name: "site", Namespace: "default"}, "enter"); a == nil || a.id != c.id {
+			t.Errorf("enter on %s: %v, want %s", c.r.Name, a, c.id)
+		}
 	}
-	press(m, "V")
+	press(m, "enter")
 	d, ok := m.activeTab().(*dashTab)
 	if !ok {
 		t.Fatalf("V opened %T", m.activeTab())

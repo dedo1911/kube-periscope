@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,10 +43,7 @@ func defaultActionLabel(r kube.Resource) string {
 	case isArgoApp(r), isFiles(r):
 		return "open"
 	}
-	if r.HasPods() {
-		return "overview"
-	}
-	return "describe"
+	return "overview"
 }
 
 var (
@@ -88,7 +86,7 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 		}})
 	}
 	overview := action{id: "overview", keys: []string{"V"}, label: "Overview", run: (*Model).openObjectOverview}
-	if r.HasPods() {
+	if !slices.ContainsFunc(as, func(a action) bool { return slices.Contains(a.keys, "enter") }) {
 		overview.keys = []string{"enter", "V"}
 	}
 	as = append(as, overview,

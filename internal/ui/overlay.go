@@ -490,7 +490,7 @@ var helpText = [][2]string{
 	{"o", "open in a new tab"},
 	{"/", "filter resources"},
 	{"", "Resource lists"},
-	{"enter / double click", "pod, workload: overview, what is wrong with it · the rest: describe"},
+	{"enter / double click", "overview, what is wrong with it (namespace: use it · CRD: list it)"},
 	{"V", "overview of any object (finalizers when it is stuck terminating)"},
 	{"X", "incident report of any object, in Markdown: L leaves the logs out"},
 	{"a  right click", "actions menu"},

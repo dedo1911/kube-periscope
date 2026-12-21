@@ -15,8 +15,8 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   before it died, the containers with their usage against requests and limits,
   the pods, and the events. `enter` on a line opens it, `l` and `s` on a pod
   open its logs and a shell, and every key of the lists works here too. `d`
-  is still kubectl's describe, here and in the lists; any other object has an
-  overview with `V`.
+  is still kubectl's describe, here and in the lists. `enter` opens the
+  overview of any other object too, also with `V`.
 - **What changed?** On a deployment, statefulset or daemonset, and on their
   pods, the overview tells when the current revision was rolled out and what
   differs from the previous one: images first, then variables (only their
@@ -25,7 +25,7 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   and secrets updated after the pods started, which may still use the old
   values. `enter` opens the full diff, which does show the values written in
   the pod template, or the rollout history to undo it.
-- **Overview of a service or ingress** (`V`): why "the pods are green but the
+- **Overview of a service or ingress** (`enter`): why "the pods are green but the
   service does not answer". For a service: a selector that matches no pods,
   pods that are not ready and why, a target port the containers do not have, a
   load balancer without an address, and its endpoints. For an ingress:

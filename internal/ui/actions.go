@@ -57,6 +57,9 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if isHelm(r) {
 		return helmActions(m, row)
 	}
+	if isImages(r) {
+		return m.keys.apply(imageActions())
+	}
 	if isContexts(r) {
 		return m.keys.apply(contextActions(m, row))
 	}

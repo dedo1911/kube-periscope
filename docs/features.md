@@ -252,6 +252,13 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   which needs the `nodes/proxy` permission. Only volumes mounted by a running
   pod have them, and some drivers (hostPath, for one) do not measure them. On a
   shared filesystem such as NFS they are those of the whole filesystem.
+- **Images** (sidebar *Cluster*, or `:`): the images on the nodes, in use or
+  not, with their size, the pods and the nodes, and the space they take in
+  total; `enter` shows who uses one and where, `b` the space on each node, `u`
+  only those in use or unused. Nothing is removed. The `pause` image
+  counts as referenced: the runtime starts it for every pod. A kubelet reports
+  only its 50 largest images unless configured otherwise: the title says when
+  a node does.
 - **Suggestions for requests and limits** (`u` on a deployment, statefulset or
   daemonset): for each container what it has now, what it used in the last 7
   days over all the pods of the workload, and a value to use with the reason.

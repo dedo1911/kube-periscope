@@ -124,6 +124,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, t.applyHelm(m, msg)
 		}
 		return m, nil
+	case imagesMsg:
+		if t, ok := m.tabByID(msg.tab).(*imagesTab); ok {
+			return m, t.applyImages(m, msg)
+		}
+		return m, nil
 	case promMsg:
 		return m, m.onProm(msg)
 	case metricsMsg:

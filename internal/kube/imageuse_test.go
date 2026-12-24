@@ -21,7 +21,7 @@ func TestImageNames(t *testing.T) {
 		"ghcr.io/a/b:v1@sha256:00":       "ghcr.io/a/b@sha256:00",
 		"docker-pullable://a/b@sha256:0": "docker.io/a/b@sha256:0",
 	} {
-		if got := normalImage(in); got != want {
+		if got := FullImage(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
 		}
 	}

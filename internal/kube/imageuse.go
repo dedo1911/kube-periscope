@@ -327,3 +327,6 @@ func eachContainer(s *corev1.PodSpec, f func(name, image string)) {
 		f(c.Name, c.Image)
 	}
 }
+
+// FullImage is the complete name of an image: registry, repository and tag.
+func FullImage(s string) string { return normalImage(s) }

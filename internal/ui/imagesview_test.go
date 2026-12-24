@@ -1,11 +1,15 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/dedo1911/kube-periscope/internal/registry"
 )
 
 func TestE2EImages(t *testing.T) {
@@ -37,12 +41,30 @@ func TestE2EImages(t *testing.T) {
 	if names() != "old" {
 		t.Errorf("unused: %s", names())
 	}
-	press(m, "u")
+	press(m, "u") // outdated is not offered yet
 	if names() != "db old web" {
 		t.Errorf("all: %s", names())
 	}
 
-	press(m, "down", "down", "enter")
+	tb.check = func(_ context.Context, image string, _ []string) registry.Status {
+		switch image {
+		case "docker.io/library/web:1":
+			return registry.Status{Latest: "3", Level: "major", Behind: 2}
+		case "docker.io/library/db:1":
+			return registry.Status{Err: errors.New("private")}
+		}
+		t.Errorf("asked for %s", image)
+		return registry.Status{}
+	}
+	press(m, "v")
+	if s := strings.Join(screen(m), "\n"); names() != "web db old" || !strings.Contains(s, "major → 3 (2 newer)") || !strings.Contains(s, "? private") {
+		t.Errorf("versions: %s\n%s", names(), s)
+	}
+	press(m, "u", "u", "u")
+	if names() != "web" {
+		t.Errorf("outdated: %s", names())
+	}
+	press(m, "enter")
 	if s := strings.Join(screen(m), "\n"); !strings.Contains(s, "default/web-pod") || !strings.Contains(s, "sha256:web") {
 		t.Errorf("details:\n%s", s)
 	}

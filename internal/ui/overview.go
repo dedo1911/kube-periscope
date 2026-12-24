@@ -45,6 +45,14 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 			nodeUse[n.Name] = [2]float64{float64(n.Usage.Cpu().MilliValue()) / 1000, float64(n.Usage.Memory().Value())}
 		}
 	}
+	// What the nodes have to give is asked by the pods of every namespace;
+	// without the permission to list them all, it is left out.
+	var asked map[string]*podAsks
+	if env.ns == "" {
+		asked = asksByNode(pods.Items)
+	} else if all, err := c.Core.CoreV1().Pods("").List(ctx, metav1.ListOptions{FieldSelector: "status.phase!=Succeeded,status.phase!=Failed"}); err == nil {
+		asked = asksByNode(all.Items)
+	}
 	podsR, nodesR := find(env.catalog, "pods"), find(env.catalog, "nodes")
 	scope := "cluster"
 	if env.ns != "" {
@@ -99,15 +107,15 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 	if env.ns == "" {
 		capSec.lines = append(capSec.lines,
 			dashLine{text: kv("CPU used", bar(useCPU/allocCPU, 24)+fmt.Sprintf("  %s of %s", metrics.CPU.Format(useCPU), metrics.CPU.Format(allocCPU)))},
-			dashLine{text: kv("CPU requested", bar(reqCPU/allocCPU, 24)+"  limits "+pct(limCPU, allocCPU))},
+			dashLine{text: kv("CPU requested", bar(reqCPU/allocCPU, 24)+"  "+metrics.CPU.Format(reqCPU)+"  limits "+shareOf(limCPU, allocCPU, metrics.CPU.Format))},
 			dashLine{text: kv("Memory used", bar(useMem/allocMem, 24)+fmt.Sprintf("  %s of %s", metrics.Bytes(useMem), metrics.Bytes(allocMem)))},
-			dashLine{text: kv("Memory requested", bar(reqMem/allocMem, 24)+"  limits "+pct(limMem, allocMem))},
+			dashLine{text: kv("Memory requested", bar(reqMem/allocMem, 24)+"  "+metrics.Bytes(reqMem)+"  limits "+shareOf(limMem, allocMem, metrics.Bytes))},
 			dashLine{text: kv("Pods", bar(float64(running)/allocPods, 24)+fmt.Sprintf("  %d of %.0f", running, allocPods))},
 		)
 	} else {
 		capSec.lines = append(capSec.lines,
-			dashLine{text: kv("CPU requested", orNone(reqCPU, metrics.CPU.Format)+"  limits "+orNone(limCPU, metrics.CPU.Format))},
-			dashLine{text: kv("Memory requested", orNone(reqMem, metrics.Bytes)+"  limits "+orNone(limMem, metrics.Bytes))},
+			dashLine{text: kv("CPU requested", shareOf(reqCPU, allocCPU, metrics.CPU.Format)+"  limits "+shareOf(limCPU, allocCPU, metrics.CPU.Format))},
+			dashLine{text: kv("Memory requested", shareOf(reqMem, allocMem, metrics.Bytes)+"  limits "+shareOf(limMem, allocMem, metrics.Bytes))},
 		)
 	}
 	var phaseParts []string
@@ -120,6 +128,14 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 
 	nodeSec := dashSection{title: fmt.Sprintf("Nodes · %d/%d ready", ready, len(nodes.Items))}
 	sort.Slice(nodes.Items, func(i, j int) bool { return nodes.Items[i].Name < nodes.Items[j].Name })
+	var total podAsks
+	for _, a := range asked {
+		total.add(*a)
+	}
+	if len(nodes.Items) > 1 {
+		nodeSec.lines = append(nodeSec.lines, dashLine{text: fmt.Sprintf("%-26s", "all nodes") +
+			nodeLoad([2]float64{useCPU, useMem}, allocCPU, allocMem, &total, asked != nil)})
+	}
 	for _, n := range nodes.Items {
 		u := nodeUse[n.Name]
 		aCPU := float64(n.Status.Allocatable.Cpu().MilliValue()) / 1000
@@ -130,7 +146,7 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		}
 		name := n.Name
 		nodeSec.lines = append(nodeSec.lines, dashLine{
-			text: fmt.Sprintf("%-16s %s  cpu %s  mem %s", trunc(name, 16), status, bar(u[0]/aCPU, 12), bar(u[1]/aMem, 12)),
+			text: fmt.Sprintf("%-16s %s", trunc(name, 16), status) + nodeLoad(u, aCPU, aMem, asked[name], asked != nil),
 			act:  func(m *Model) tea.Cmd { return m.openMetrics(nodesR, kube.Row{Name: name}) },
 		})
 	}
@@ -212,6 +228,61 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		}
 	}
 	return secs, nil
+}
+
+// podAsks is what some pods ask for: their requests and limits.
+type podAsks struct{ reqCPU, reqMem, limCPU, limMem float64 }
+
+func (a *podAsks) add(b podAsks) {
+	a.reqCPU += b.reqCPU
+	a.reqMem += b.reqMem
+	a.limCPU += b.limCPU
+	a.limMem += b.limMem
+}
+
+// asksByNode sums the requests and limits of the pods on each node.
+func asksByNode(pods []corev1.Pod) map[string]*podAsks {
+	out := map[string]*podAsks{}
+	for i := range pods {
+		p := &pods[i]
+		if p.Spec.NodeName == "" || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if out[p.Spec.NodeName] == nil {
+			out[p.Spec.NodeName] = &podAsks{}
+		}
+		out[p.Spec.NodeName].add(podAsks{
+			reqCPU: resourceSum(p.Spec.Containers, true, corev1.ResourceCPU),
+			reqMem: resourceSum(p.Spec.Containers, true, corev1.ResourceMemory),
+			limCPU: resourceSum(p.Spec.Containers, false, corev1.ResourceCPU),
+			limMem: resourceSum(p.Spec.Containers, false, corev1.ResourceMemory),
+		})
+	}
+	return out
+}
+
+// nodeLoad is the CPU and memory of a node: in use, requested and limits, in
+// percent of what it can give to pods.
+func nodeLoad(use [2]float64, cpu, mem float64, a *podAsks, known bool) string {
+	if a == nil {
+		a = &podAsks{} // no pods
+	}
+	part := func(name string, use, req, lim, of float64) string {
+		s := "  " + name + " " + bar(use/of, 8)
+		if known {
+			s += fmt.Sprintf(" %s %4s %s %4s", styleDim.Render("req"), pct(req, of), styleDim.Render("lim"), pct(lim, of))
+		}
+		return s
+	}
+	return part("cpu", use[0], a.reqCPU, a.limCPU, cpu) + part("mem", use[1], a.reqMem, a.limMem, mem)
+}
+
+// shareOf is an amount and its percentage: "24.00 (150%)".
+func shareOf(v, of float64, f func(float64) string) string {
+	if v == 0 || of <= 0 {
+		return orNone(v, f)
+	}
+	return f(v) + " (" + pct(v, of) + ")"
 }
 
 func nodeReady(n *corev1.Node) bool {

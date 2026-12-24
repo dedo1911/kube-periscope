@@ -86,3 +86,50 @@ func TestSubjectGrants(t *testing.T) {
 		t.Errorf("rule text %q %q", v, what)
 	}
 }
+
+func TestSubjects(t *testing.T) {
+	defaults := map[string]string{"kubernetes.io/bootstrapping": "rbac-defaults"}
+	crb := func(name, role string, labels map[string]string, subjects ...rbacv1.Subject) *rbacv1.ClusterRoleBinding {
+		return &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: role}, Subjects: subjects}
+	}
+	rb := func(ns, role string, s rbacv1.Subject) *rbacv1.RoleBinding {
+		return &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: role + "-" + s.Name}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: role}, Subjects: []rbacv1.Subject{s}}
+	}
+	group := func(n string) rbacv1.Subject { return rbacv1.Subject{Kind: "Group", Name: n} }
+	dev := group("devs")
+	execs := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "exec"}, Rules: []rbacv1.PolicyRule{{Verbs: []string{"create"}, APIGroups: []string{""}, Resources: []string{"pods/exec"}}}}
+	c, _ := typedClient(false, append(rbacFixture(), execs,
+		// Someone added to the default binding is not a component of Kubernetes.
+		crb("cluster-admin", "admin", defaults, group("system:masters"), group("system:authenticated")),
+		crb("system:view", "view", defaults, rbacv1.Subject{Kind: "User", Name: "system:x"}),
+		crb("wide", "exec", nil, rbacv1.Subject{Kind: "User", Name: "system:serviceaccount:ci:runner"}),
+		// Everywhere comes before a worse risk in a namespace.
+		rb("a", "admin", dev), rb("b", "admin", dev),
+		rb("a", "admin", rbacv1.Subject{Kind: "ServiceAccount", Namespace: "ci", Name: "runner"}),
+	)...)
+	as, err := c.Subjects(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range as {
+		s := a.Subject.String() + ": " + a.Risk + " " + strings.Join(a.Namespaces, ",")
+		if a.Builtin {
+			s += " builtin"
+		}
+		got = append(got, s)
+	}
+	want := []string{
+		"Group system:authenticated: everything ",
+		"Group system:masters: everything  builtin",
+		"User ann: everything ",
+		"ServiceAccount ci/runner: runs commands in pods ",
+		"Group devs: everything a,b",
+		"ServiceAccount a/bot: runs commands in pods a",
+		"Group system:serviceaccounts:a:  ",
+		"User system:x:   builtin",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

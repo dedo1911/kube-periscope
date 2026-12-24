@@ -13,7 +13,10 @@ import (
 
 // RBAC: who may do something, and what a subject may do.
 
-const whoCanView = "who-can"
+const (
+	whoCanView      = "who-can"
+	permissionsView = "permissions"
+)
 
 func (m *Model) askWhoCan() tea.Cmd {
 	if m.client == nil {
@@ -92,6 +95,53 @@ func loadWhoCan(q kube.AccessQuery, namespaced bool) dashLoader {
 			{text: styleDim.Render("everything, and a cloud or webhook authorizer may allow more."), wrap: true},
 		}}}, nil
 	}
+}
+
+// openPermissions shows every subject, those with too much power first.
+func (m *Model) openPermissions() tea.Cmd {
+	return m.openDash(permissionsView, "Permissions", loadPermissions, nil, nil)
+}
+
+func loadPermissions(ctx context.Context, env dashEnv) ([]dashSection, error) {
+	as, err := env.c.Subjects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var risky, others, builtin []dashLine
+	for _, a := range as {
+		text := fmt.Sprintf("%-46s ", trunc(a.Subject.String(), 46))
+		if a.Risk == "" {
+			text += styleDim.Render(plural(a.Roles, "role", "roles"))
+		} else {
+			style, where := styleErr, "everywhere"
+			if n := len(a.Namespaces); n > 0 {
+				style, where = styleWarn, "in "+trunc(a.Namespaces[0], 24)
+				if n > 1 {
+					where += fmt.Sprintf(" +%d", n-1)
+				}
+			}
+			text += style.Render(fmt.Sprintf("%-36s", a.Risk)) + fmt.Sprintf(" %-24s ", where) + styleDim.Render(a.Worst.Role+" · "+a.Worst.Binding)
+		}
+		sub := a.Subject
+		l := dashLine{text: text, act: func(m *Model) tea.Cmd { return m.openSubject(sub) }}
+		switch {
+		case a.Builtin:
+			builtin = append(builtin, l)
+		case a.Risk != "":
+			risky = append(risky, l)
+		default:
+			others = append(others, l)
+		}
+	}
+	return []dashSection{
+		{title: fmt.Sprintf("Dangerous permissions · %d", len(risky)), lines: risky},
+		{title: fmt.Sprintf("Other subjects · %d", len(others)), lines: others},
+		{title: fmt.Sprintf("Kubernetes components, with their default roles · %d", len(builtin)), lines: builtin},
+		{title: "Notes", lines: []dashLine{
+			{text: styleDim.Render("⏎ shows all the roles of a subject and the bindings that give them. Each line tells the worst risk only; what a group is given counts for its members too, but is listed under the group."), wrap: true},
+			{text: styleDim.Render("These are the permissions given, not the ones used: RBAC does not record the use."), wrap: true},
+		}},
+	}, nil
 }
 
 // openSubject shows what a user, group or service account may do.

@@ -220,6 +220,11 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
 - **Who can…** (sidebar *Access Control*, or `:`): who may `delete pods`, `get
   secrets db-password` or `create pods/exec`, in the namespace shown or
   everywhere, and through which role and binding.
+- **Permissions** (sidebar *Access Control*, or `:`): every user, group and
+  service account with a role, the most dangerous first, with the worst thing
+  it may do, where, and the binding to restrict. `enter` shows all its rules.
+  The components of Kubernetes are listed apart. It shows what is granted, not
+  what is used.
 - **Permissions of a service account** (`p`): its roles, those of the groups
   it is in, every rule, and which ones are dangerous (reading secrets,
   becoming someone else, giving itself any role).

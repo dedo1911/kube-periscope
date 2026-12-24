@@ -41,6 +41,7 @@ type savedState struct {
 	Wide     map[string]bool          `json:"wide,omitempty"`    // by kind of list
 	Refresh  map[string]int           `json:"refresh,omitempty"` // seconds between refreshes by kind of view, 0: off
 	Logs     logPrefs                 `json:"logs,omitzero"`
+	Neat     bool                     `json:"neat,omitempty"`     // the YAML view hides defaults and server fields
 	TextWrap bool                     `json:"textWrap,omitempty"` // describe and other text views
 }
 

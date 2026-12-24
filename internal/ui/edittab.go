@@ -38,6 +38,9 @@ type editTab struct {
 	loading  bool
 	loadErr  error
 
+	neat  bool // a view without defaults and server fields: never to be applied
+	fresh bool // the next text read replaces this one, undo history included
+
 	schema    *kube.Schema
 	schemaErr error
 
@@ -59,6 +62,7 @@ type (
 	editLoadedMsg struct {
 		tab  int
 		text string
+		neat bool // text is the neat view
 		err  error
 	}
 	editSchemaMsg struct {
@@ -107,6 +111,8 @@ func (t *editTab) modeLabel() string {
 	switch {
 	case t.create:
 		return "NEW"
+	case t.neat:
+		return "NEAT"
 	case t.ed.ReadOnly:
 		return "VIEW"
 	}
@@ -188,12 +194,16 @@ func (m *Model) openEditor(r kube.Resource, row kube.Row, editable bool) tea.Cmd
 			if editable && t.ed.ReadOnly {
 				t.ed.ReadOnly = false
 				t.ed.Message = "editing"
+				if t.neat {
+					return t.setNeat(m, false)
+				}
 			}
 			return nil
 		}
 	}
 	t := &editTab{tabID: m.newID(), res: r, ns: row.Namespace, name: row.Name, ed: m.newEditor(), loading: true}
 	t.ed.ReadOnly = !editable
+	t.neat = !editable && m.state.Neat
 	m.addTab(t)
 	return tea.Batch(t.load(m), t.loadSchema(m))
 }
@@ -253,17 +263,45 @@ func (t *editTab) load(m *Model) tea.Cmd {
 	if t.file != nil {
 		return t.loadFile()
 	}
-	c, r, ns, name, id := m.client, t.res, t.ns, t.name, t.tabID
+	c, r, ns, name, id, neat := m.client, t.res, t.ns, t.name, t.tabID, t.neat
 	return func() tea.Msg {
 		ctx, cancel := contextTimeout(15 * time.Second)
 		defer cancel()
 		u, err := c.Get(ctx, r, ns, name)
 		if err != nil {
-			return editLoadedMsg{tab: id, err: err}
+			return editLoadedMsg{tab: id, err: err, neat: neat}
+		}
+		if neat {
+			text, err := kube.NeatYAML(u)
+			return editLoadedMsg{tab: id, text: text, err: err, neat: true}
 		}
 		text, err := kube.CleanYAML(u, false)
 		return editLoadedMsg{tab: id, text: text, err: err}
 	}
+}
+
+// setNeat reads the object again, to show it with or without what its author
+// did not write.
+func (t *editTab) setNeat(m *Model, on bool) tea.Cmd {
+	t.neat, t.fresh, t.loading, t.diag = on, true, true, nil
+	return t.load(m)
+}
+
+// toggleNeat switches the neat view, which is then used for the next objects.
+func (t *editTab) toggleNeat(m *Model) tea.Cmd {
+	switch {
+	case t.file != nil || t.decoded || t.create:
+		t.ed.Message = "neat is for the YAML view of an object"
+		return nil
+	case !t.ed.ReadOnly:
+		t.ed.Message = "neat is for viewing: what it hides would be lost when saving"
+		return nil
+	case t.modified():
+		t.ed.Message = "neat: there are unsaved changes"
+		return nil
+	}
+	m.state.Neat = !t.neat
+	return t.setNeat(m, !t.neat)
 }
 
 func (t *editTab) loadSchema(m *Model) tea.Cmd {
@@ -283,21 +321,26 @@ func (m *Model) editTabByID(id int) *editTab {
 
 func (m *Model) onEditLoaded(msg editLoadedMsg) tea.Cmd {
 	t := m.editTabByID(msg.tab)
-	if t == nil {
+	if t == nil || msg.neat != t.neat { // switched meanwhile: another read is on its way
 		return nil
 	}
 	t.loading = false
 	t.loadErr = msg.err
 	if msg.err != nil {
 		t.diag, t.diagOK = []string{msg.err.Error()}, false
+		if t.fresh { // what is shown is not what was asked for: it must not be edited
+			t.ed.Reset("")
+			t.original = ""
+		}
 		return nil
 	}
 	cur := t.ed.Cursor()
-	if t.original != "" || t.ed.Text() != "\n" {
+	if !t.fresh && (t.original != "" || t.ed.Text() != "\n") {
 		t.ed.SetText(msg.text) // a reload keeps the undo history
 	} else {
 		t.ed.Reset(msg.text)
 	}
+	t.fresh = false
 	t.ed.SetCursor(cur)
 	t.original = t.ed.Text()
 	return nil
@@ -378,6 +421,9 @@ func (t *editTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 			return true, nil
 		}
 	}
+	if ks == "ctrl+t" && t.ed.ReadOnly {
+		return true, t.toggleNeat(m)
+	}
 	hadPopup := len(t.ed.Items) > 0
 	res := t.ed.Key(ks)
 	var cmd tea.Cmd
@@ -416,7 +462,16 @@ func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
 			return cmd
 		}
 	}
+	if t.neat {
+		switch name {
+		case "check", "validate", "dry", "dryrun", "diff":
+			t.ed.Message = "this is the neat view, not the whole object: ctrl+t shows it all"
+			return nil
+		}
+	}
 	switch name {
+	case "neat":
+		return t.toggleNeat(m)
 	case "w", "write", "up", "update":
 		return t.saveOrDiff(m, false)
 	case "w!", "write!":
@@ -463,6 +518,9 @@ func (t *editTab) exCommand(m *Model, c string) tea.Cmd {
 		t.ed.Message = "editing: :w applies, :q! discards"
 		if t.ed.Keymap() == editor.MicroKeys {
 			t.ed.Message = "editing: ctrl+s applies, ctrl+q twice discards"
+		}
+		if t.neat {
+			return t.setNeat(m, false)
 		}
 		return nil
 	case "check", "validate", "dry", "dryrun":
@@ -1183,7 +1241,7 @@ func (t *editTab) statusLine(m *Model, w int) string {
 		mode = "EDIT"
 	}
 	if ed.ReadOnly && (ed.Mode() == editor.Normal || micro) {
-		mode = "VIEW"
+		mode = t.modeLabel()
 	}
 	badge := styleMode.Render(mode)
 	if ed.Mode() == editor.Insert && !ed.ReadOnly {
@@ -1251,11 +1309,11 @@ func (t *editTab) hints(m *Model) []string {
 	case t.decoded:
 		h = t.secretHints()
 	case micro && t.ed.ReadOnly:
-		h = []string{keyHint("ctrl+e edit", "edit"), keyHint("f1", "explain"), keyHint("ctrl+f", "find"), keyHint("ctrl+q", "close")}
+		h = []string{keyHint("ctrl+e edit", "edit"), keyHint("ctrl+t", "neat"), keyHint("f1", "explain"), keyHint("ctrl+f", "find"), keyHint("ctrl+q", "close")}
 	case micro:
 		h = []string{keyHint("ctrl+s", "save"), keyHint("ctrl+q", "close"), keyHint("f1", "explain"), keyHint("ctrl+space", "complete"), keyHint("ctrl+e check", "validate")}
 	case t.ed != nil && t.ed.ReadOnly:
-		h = []string{keyHint(":edit", "edit"), keyHint("K", "explain"), keyHint("/", "search"), keyHint(":q", "close")}
+		h = []string{keyHint(":edit", "edit"), keyHint("ctrl+t", "neat"), keyHint("K", "explain"), keyHint("/", "search"), keyHint(":q", "close")}
 	}
 	return append(h, keyHint(PrefixKey, "Periscope keys"))
 }

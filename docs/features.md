@@ -83,6 +83,12 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   group; `ctrl+r` picks up CRDs installed while Periscope is running.
 - **Describe** (kubectl's own describers) and **YAML** views, with search,
   wrapping and syntax coloring.
+- **Neat YAML** (`ctrl+t` or `:neat` in the YAML view): the object as its
+  author would write it, without the status, what the server and the
+  controllers add, and the fields of the common kinds left at their default,
+  like [kubectl-neat](https://github.com/itaysk/kubectl-neat) but built in. The
+  choice is kept for the next objects. It is only for viewing: `:edit` goes
+  back to the whole object.
 - **Copy** (`ctrl+y`): the name of the selected object; in YAML, describe and
   logs, the text (or only the lines matching the search). `"+y` yanks to the
   clipboard in the editor. It uses `pbcopy`, `wl-copy`, `xclip`/`xsel` or

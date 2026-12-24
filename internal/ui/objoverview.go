@@ -122,6 +122,9 @@ func loadObject(r kube.Resource, ns, name string) dashLoader {
 			}
 		}
 		secs := objectSections(env.catalog, r, rep, usage, time.Now())
+		if isVolume(r) {
+			secs = slices.Insert(secs, 1, spaceSection(ctx, env.c, rep.Object))
+		}
 		return slices.Insert(secs, 1, changesSection(ctx, env, r, rep, seen)...), nil
 	}
 }

@@ -20,7 +20,7 @@ import (
 // Update is delivered by a Watcher every time the table changes.
 type Update struct {
 	Table   *Table
-	Metrics map[string]Usage // by row key, for pods and nodes; nil if unavailable
+	Metrics map[string]Usage // by row key, for pods, nodes, claims and volumes; nil if unavailable
 	Err     error
 	Polling bool // the list is read again every few seconds: it cannot be watched
 }
@@ -37,6 +37,7 @@ const (
 	debounce      = 300 * time.Millisecond
 	pollInterval  = 5 * time.Second
 	metricsPeriod = 15 * time.Second
+	volumesPeriod = time.Minute // the kubelets measure volumes that often
 	// The whole table is read again now and then: the server computes some
 	// cells ("LAST SEEN 5m") only when an object changes.
 	resyncPeriod     = 2 * time.Minute
@@ -71,7 +72,11 @@ func (c *Client) watchLoop(ctx context.Context, r Resource, ns, fsel string, sen
 		last    *Table
 		polling = !r.Can("watch")
 	)
-	wantMetrics := (r.Is("", "pods") || r.Is("", "nodes")) && fsel == ""
+	wantMetrics := (r.Is("", "pods") || r.Is("", "nodes") || isVolume(r)) && fsel == ""
+	period := metricsPeriod
+	if isVolume(r) {
+		period = volumesPeriod
+	}
 	emit := func(t *Table, err error) {
 		mu.Lock()
 		if t != nil {
@@ -98,7 +103,7 @@ func (c *Client) watchLoop(ctx context.Context, r Resource, ns, fsel string, sen
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(metricsPeriod):
+				case <-time.After(period):
 				}
 			}
 		}()

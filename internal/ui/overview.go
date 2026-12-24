@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +45,13 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		for _, n := range nm.Items {
 			nodeUse[n.Name] = [2]float64{float64(n.Usage.Cpu().MilliValue()) / 1000, float64(n.Usage.Memory().Value())}
 		}
+	}
+	// used is the use of a node, not a number when there are no metrics of it.
+	used := func(node string) [2]float64 {
+		if u, ok := nodeUse[node]; ok {
+			return u
+		}
+		return [2]float64{math.NaN(), math.NaN()}
 	}
 	// What the nodes have to give is asked by the pods of every namespace;
 	// without the permission to list them all, it is left out.
@@ -104,11 +112,18 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		}
 	}
 	capSec := dashSection{title: "Capacity (" + scope + ")"}
+	usedCPU := bar(useCPU/allocCPU, 24) + fmt.Sprintf("  %s of %s", metrics.CPU.Format(useCPU), metrics.CPU.Format(allocCPU))
+	usedMem := bar(useMem/allocMem, 24) + fmt.Sprintf("  %s of %s", metrics.Bytes(useMem), metrics.Bytes(allocMem))
+	if len(nodeUse) == 0 {
+		useCPU, useMem = math.NaN(), math.NaN()
+		usedCPU = styleDim.Render("not known: metrics-server does not answer")
+		usedMem = usedCPU
+	}
 	if env.ns == "" {
 		capSec.lines = append(capSec.lines,
-			dashLine{text: kv("CPU used", bar(useCPU/allocCPU, 24)+fmt.Sprintf("  %s of %s", metrics.CPU.Format(useCPU), metrics.CPU.Format(allocCPU)))},
+			dashLine{text: kv("CPU used", usedCPU)},
 			dashLine{text: kv("CPU requested", bar(reqCPU/allocCPU, 24)+"  "+metrics.CPU.Format(reqCPU)+"  limits "+shareOf(limCPU, allocCPU, metrics.CPU.Format))},
-			dashLine{text: kv("Memory used", bar(useMem/allocMem, 24)+fmt.Sprintf("  %s of %s", metrics.Bytes(useMem), metrics.Bytes(allocMem)))},
+			dashLine{text: kv("Memory used", usedMem)},
 			dashLine{text: kv("Memory requested", bar(reqMem/allocMem, 24)+"  "+metrics.Bytes(reqMem)+"  limits "+shareOf(limMem, allocMem, metrics.Bytes))},
 			dashLine{text: kv("Pods", bar(float64(running)/allocPods, 24)+fmt.Sprintf("  %d of %.0f", running, allocPods))},
 		)
@@ -137,7 +152,7 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 			nodeLoad([2]float64{useCPU, useMem}, allocCPU, allocMem, &total, asked != nil)})
 	}
 	for _, n := range nodes.Items {
-		u := nodeUse[n.Name]
+		u := used(n.Name)
 		aCPU := float64(n.Status.Allocatable.Cpu().MilliValue()) / 1000
 		aMem := float64(n.Status.Allocatable.Memory().Value())
 		status := okBad(nodeReady(&n), fmt.Sprintf("%-9s", map[bool]string{true: "Ready", false: "NotReady"}[nodeReady(&n)]))
@@ -268,7 +283,11 @@ func nodeLoad(use [2]float64, cpu, mem float64, a *podAsks, known bool) string {
 		a = &podAsks{} // no pods
 	}
 	part := func(name string, use, req, lim, of float64) string {
-		s := "  " + name + " " + bar(use/of, 8)
+		used := bar(use/of, 8)
+		if math.IsNaN(use) {
+			used = fmt.Sprintf("%-13s", "-") // as wide as the bar
+		}
+		s := "  " + name + " " + used
 		if known {
 			s += fmt.Sprintf(" %s %4s %s %4s", styleDim.Render("req"), pct(req, of), styleDim.Render("lim"), pct(lim, of))
 		}

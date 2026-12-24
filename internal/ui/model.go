@@ -446,7 +446,9 @@ func (m *Model) setNamespace(ns string) tea.Cmd {
 		case *helmTab:
 			cmds = append(cmds, t.retargetNS(m, ns))
 		case *dashTab:
-			cmds = append(cmds, refetch(m, t))
+			if !strings.HasPrefix(t.dashKey, "scan:") { // of an image, and slow
+				cmds = append(cmds, refetch(m, t))
+			}
 		}
 	}
 	if ns == "" {

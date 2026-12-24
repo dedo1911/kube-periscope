@@ -130,7 +130,7 @@ func (t *imagesTab) hints(m *Model) []string {
 	if t.filtering {
 		return h
 	}
-	return append([]string{h[0], keyHint("v", "check versions"), keyHint("u", "all/in use/unused"), keyHint("b", "by node")}, h[1:]...)
+	return append([]string{h[0], keyHint("t", "scan"), keyHint("v", "check versions"), keyHint("u", "all/in use/unused"), keyHint("b", "by node")}, h[1:]...)
 }
 
 func (t *imagesTab) fetch(m *Model) tea.Cmd {
@@ -218,14 +218,23 @@ func imageTable(rep *kube.ImageReport, show int, vers map[string]registry.Status
 		if vers != nil {
 			cells = slices.Insert(cells, 1, versionText(v, checked))
 		}
-		tb.Rows = append(tb.Rows, kube.Row{Name: name, Labels: map[string]string{"key": u.Key}, Cells: cells})
+		tb.Rows = append(tb.Rows, kube.Row{Name: name, Labels: map[string]string{"key": u.Key, "ref": imageRef(u), "arch": u.Arch}, Cells: cells})
 	}
 	return tb
+}
+
+// imageRef is what to ask a registry for: exactly what the nodes have.
+func imageRef(u *kube.ImageUse) string {
+	if len(u.Digests) > 0 {
+		return u.Digests[0]
+	}
+	return kube.FullImage(u.Name())
 }
 
 func imageActions() []action {
 	return []action{
 		{id: "overview", keys: []string{"enter", "V"}, label: "Details", run: (*Model).openImage},
+		{id: "scan", keys: []string{"t"}, label: "Scan for vulnerabilities (trivy)", run: (*Model).scanImage},
 		{id: "copy", keys: []string{"ctrl+y"}, label: "Copy name", run: func(m *Model, r kube.Resource, row kube.Row) tea.Cmd {
 			return m.copyText(row.Name, "name "+row.Name)
 		}},
@@ -255,6 +264,9 @@ func imageSections(cat *kube.Catalog, u *kube.ImageUse) []dashSection {
 		state = styleWarn.Render(state)
 	}
 	head := dashSection{title: "Image", lines: []dashLine{
+		{text: styleAccent.Render("Scan for vulnerabilities (trivy)"), act: func(m *Model) tea.Cmd {
+			return m.scanImage(imageRes, kube.Row{Name: u.Name(), Labels: map[string]string{"ref": imageRef(u), "arch": u.Arch}})
+		}},
 		{text: kv("Names", strings.Join(u.Names, ", ")), wrap: true},
 		{text: kv("Use", state)},
 		{text: kv("Size", sizeOrDash(u.Size)+", "+sizeOrDash(u.Total())+" on "+plural(len(u.Nodes), "node", "nodes"))},

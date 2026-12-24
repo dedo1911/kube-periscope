@@ -306,6 +306,32 @@ func TestE2EWhoCan(t *testing.T) {
 	}
 }
 
+func TestE2EPermissions(t *testing.T) {
+	m := testModel(t)
+	role := func(name, verb, res string) *rbacv1.ClusterRole {
+		return &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{{Verbs: []string{verb}, APIGroups: []string{""}, Resources: []string{res}}}}
+	}
+	bind := func(role, sa string) *rbacv1.ClusterRoleBinding {
+		return &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "b-" + role}, RoleRef: rbacv1.RoleRef{Kind: "ClusterRole", Name: role},
+			Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "ci", Name: sa}}}
+	}
+	fakeCluster(t, m, role("reader", "get", "pods"), role("spy", "get", "secrets"), bind("reader", "a-calm"), bind("spy", "z-risky"))
+	press(m, ":")
+	for _, r := range "permissions" {
+		press(m, string(r))
+	}
+	press(m, "enter")
+	s := strings.Join(screen(m), "\n")
+	risky, calm := strings.Index(s, "ci/z-risky"), strings.Index(s, "ci/a-calm")
+	if risky < 0 || calm < risky || !strings.Contains(s, "reads secrets") || !strings.Contains(s, "Dangerous permissions · 1") {
+		t.Fatalf("status %q\n%s", m.status, s)
+	}
+	press(m, "down", "enter")
+	if !contains(screen(m), "given by ClusterRoleBinding b-spy") {
+		t.Errorf("permissions:\n%s", strings.Join(screen(m), "\n"))
+	}
+}
+
 func TestLogRanges(t *testing.T) {
 	for in, want := range map[string]time.Duration{"90m": 90 * time.Minute, "3d": 72 * time.Hour, "last 2h": 2 * time.Hour, "1h30m": 90 * time.Minute} {
 		if d, err := parseSpan(in); err != nil || d != want {

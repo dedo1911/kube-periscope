@@ -729,7 +729,7 @@ func (m *Model) pickResource() tea.Cmd {
 		index[label] = r
 	}
 	sort.Slice(items, func(i, j int) bool { return naturalLess(items[i], items[j]) })
-	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› kubectl plugins (krew)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› API deprecations", "› Who can… (RBAC)", "› Extensions"}, items...)
+	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› kubectl plugins (krew)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› API deprecations", "› Who can… (RBAC)", "› Permissions (RBAC)", "› Extensions"}, items...)
 	for _, v := range m.extensionViews() {
 		if v.key != "extensions" {
 			items = append(items, "› "+v.label)
@@ -759,6 +759,8 @@ func (m *Model) pickResource() tea.Cmd {
 			return m.openDeprecations()
 		case "› Who can… (RBAC)":
 			return m.askWhoCan()
+		case "› Permissions (RBAC)":
+			return m.openPermissions()
 		case "› Extensions":
 			return m.openExtension("extensions")
 		}
@@ -800,6 +802,8 @@ func (m *Model) openView(key string) tea.Cmd {
 		return m.openPlugins()
 	case whoCanView:
 		return m.askWhoCan()
+	case permissionsView:
+		return m.openPermissions()
 	case deprecationsView:
 		return m.openDeprecations()
 	}

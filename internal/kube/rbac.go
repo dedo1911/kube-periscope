@@ -45,6 +45,7 @@ type Grant struct {
 	Rules     []rbacv1.PolicyRule
 	Via       string // the group it comes from, "" when given to the subject itself
 	Missing   bool   // the role does not exist
+	Builtin   bool   // Kubernetes gives it to a component of its own
 }
 
 // AccessQuery is a question to RBAC: who may do this?
@@ -98,7 +99,7 @@ func (c *Client) grants(ctx context.Context) ([]Grant, error) {
 		rules["Role "+r.Namespace+"/"+r.Name] = r.Rules
 	}
 	var out []Grant
-	add := func(ns, binding string, ref rbacv1.RoleRef, subjects []rbacv1.Subject) {
+	add := func(ns, binding string, labels map[string]string, ref rbacv1.RoleRef, subjects []rbacv1.Subject) {
 		key := ref.Kind + " " + ref.Name
 		if ref.Kind == "Role" {
 			key = "Role " + ns + "/" + ref.Name
@@ -109,16 +110,32 @@ func (c *Client) grants(ctx context.Context) ([]Grant, error) {
 			if s.Kind == "ServiceAccount" {
 				sub.Namespace = orElse(s.Namespace, ns)
 			}
-			out = append(out, Grant{Subject: sub, Namespace: ns, Role: ref.Kind + " " + ref.Name, Binding: binding, Rules: rs, Missing: !ok})
+			out = append(out, Grant{Subject: sub, Namespace: ns, Role: ref.Kind + " " + ref.Name, Binding: binding, Rules: rs, Missing: !ok,
+				Builtin: builtinGrant(binding, labels, sub)})
 		}
 	}
 	for _, b := range crbs.Items {
-		add("", "ClusterRoleBinding "+b.Name, b.RoleRef, b.Subjects)
+		add("", "ClusterRoleBinding "+b.Name, b.Labels, b.RoleRef, b.Subjects)
 	}
 	for _, b := range rbs.Items {
-		add(b.Namespace, "RoleBinding "+b.Name, b.RoleRef, b.Subjects)
+		add(b.Namespace, "RoleBinding "+b.Name, b.Labels, b.RoleRef, b.Subjects)
 	}
 	return out, nil
+}
+
+// builtinGrant tells the grants the API server creates for the components of
+// Kubernetes from those someone added, also when added to a default binding.
+func builtinGrant(binding string, labels map[string]string, s Subject) bool {
+	if labels["kubernetes.io/bootstrapping"] != "rbac-defaults" {
+		return false
+	}
+	if binding == "ClusterRoleBinding cluster-admin" {
+		return s == Subject{Kind: "Group", Name: "system:masters"}
+	}
+	if s.Kind == "ServiceAccount" {
+		return s.Namespace == "kube-system"
+	}
+	return strings.HasPrefix(s.Name, "system:")
 }
 
 func has(list []string, v string) bool {
@@ -226,6 +243,97 @@ func (c *Client) SubjectGrants(ctx context.Context, s Subject) ([]Grant, error) 
 	return out, nil
 }
 
+// SubjectAccess sums up what a subject is given.
+type SubjectAccess struct {
+	Subject    Subject
+	Roles      int      // bindings to a role that exists
+	Risk       string   // the worst one, "": none; see RiskOf
+	Worst      Grant    // where the risk comes from
+	Namespaces []string // where the risk applies, nil: everywhere
+	Builtin    bool     // a component of Kubernetes, with only its default roles
+}
+
+// Subjects lists every subject of a binding, the most dangerous first: a risk
+// in the whole cluster comes before any limited to some namespaces. What a
+// subject gets from its groups is counted for the group only.
+func (c *Client) Subjects(ctx context.Context) ([]SubjectAccess, error) {
+	gs, err := c.grants(ctx)
+	if err != nil {
+		return nil, err
+	}
+	by := map[Subject]*SubjectAccess{}
+	for _, g := range gs {
+		s := g.Subject
+		if ns, name, ok := strings.Cut(strings.TrimPrefix(s.Name, "system:serviceaccount:"), ":"); ok && s.Kind == "User" && strings.HasPrefix(s.Name, "system:serviceaccount:") {
+			s = Subject{Kind: "ServiceAccount", Namespace: ns, Name: name} // a service account by its user name
+		}
+		a := by[s]
+		if a == nil {
+			a = &SubjectAccess{Subject: s, Builtin: true}
+			by[s] = a
+		}
+		a.Builtin = a.Builtin && g.Builtin
+		if !g.Missing {
+			a.Roles++
+		}
+		risk := ""
+		for _, r := range g.Rules {
+			if x := RiskOf(r); riskRank(x) < riskRank(risk) {
+				risk = x
+			}
+		}
+		if risk == "" {
+			continue
+		}
+		wide, better := g.Namespace == "", riskRank(risk) < riskRank(a.Risk)
+		if a.Risk != "" && wide != (a.Namespaces == nil) {
+			better = wide
+		}
+		switch {
+		case better:
+			a.Risk, a.Worst, a.Namespaces = risk, g, nil
+			if !wide {
+				a.Namespaces = []string{g.Namespace}
+			}
+		case risk == a.Risk && !wide && a.Namespaces != nil && !slices.Contains(a.Namespaces, g.Namespace):
+			a.Namespaces = append(a.Namespaces, g.Namespace)
+		}
+	}
+	out := make([]SubjectAccess, 0, len(by))
+	for _, a := range by {
+		out = append(out, *a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if (a.Risk == "") != (b.Risk == "") {
+			return a.Risk != ""
+		}
+		if (a.Namespaces == nil) != (b.Namespaces == nil) {
+			return a.Namespaces == nil
+		}
+		if x, y := riskRank(a.Risk), riskRank(b.Risk); x != y {
+			return x < y
+		}
+		return a.Subject.String() < b.Subject.String()
+	})
+	return out, nil
+}
+
+// What a rule lets its holder do, as told by RiskOf.
+const (
+	riskAll         = "everything"
+	riskEscalate    = "can give itself any role"
+	riskImpersonate = "can act as someone else"
+	riskSecrets     = "reads secrets"
+	riskExec        = "runs commands in pods"
+	riskPods        = "starts pods with any service account"
+)
+
+// riskRank orders the risks, the worst first and "" last.
+func riskRank(risk string) int {
+	return slices.Index([]string{riskAll, riskEscalate, riskImpersonate, riskSecrets, riskExec, riskPods, ""}, risk)
+}
+
 // RiskOf says why a rule deserves attention ("" when it does not): it lets
 // its holder become someone else, or read every secret.
 func RiskOf(r rbacv1.PolicyRule) string {
@@ -235,20 +343,20 @@ func RiskOf(r rbacv1.PolicyRule) string {
 	}
 	switch {
 	case slices.Contains(r.Verbs, "*") && slices.Contains(r.APIGroups, "*") && slices.Contains(r.Resources, "*"):
-		return "everything"
+		return riskAll
 	case can("escalate", rbacv1.GroupName, "clusterroles"), can("escalate", rbacv1.GroupName, "roles"),
 		can("bind", rbacv1.GroupName, "clusterroles"), can("bind", rbacv1.GroupName, "roles"):
-		return "can give itself any role"
+		return riskEscalate
 	case can("impersonate", "", "users"), can("impersonate", "", "groups"), can("impersonate", "", "serviceaccounts"):
-		return "can act as someone else"
+		return riskImpersonate
 	case can("get", "", "secrets"), can("list", "", "secrets"):
-		return "reads secrets"
+		return riskSecrets
 	}
 	if ok, names := allows(r, AccessQuery{Verb: "create", Resource: "pods", Subresource: "exec"}); ok && names == nil {
-		return "runs commands in pods"
+		return riskExec
 	}
 	if can("create", "", "pods") {
-		return "starts pods with any service account"
+		return riskPods
 	}
 	return ""
 }

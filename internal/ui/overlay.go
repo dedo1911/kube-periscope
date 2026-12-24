@@ -472,7 +472,7 @@ var helpText = [][2]string{
 	{"sidebar Plugins", "kubectl plugins: krew and PATH (I U ctrl+d, i available, u all)"},
 	{"", "Overview, metrics, extensions"},
 	{"sidebar Cluster", "Overview, Top Nodes, Top Pods, Images, API deprecations (what breaks on upgrade)"},
-	{"u b", "in Images: all / in use / unused, by node"},
+	{"v u b", "in Images: check for newer versions, all / in use / unused, by node"},
 	{"sidebar Access Control", "Who can…: who may do something; Permissions: who may do too much"},
 	{"sidebar Extensions", "Helm, Flux, Argo CD, cert-manager, CNPG, ESO, KEDA, Kyverno, alerts, OpenCost"},
 	{"M", "metrics charts of a pod, workload or node"},

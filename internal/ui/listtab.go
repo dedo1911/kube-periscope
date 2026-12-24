@@ -226,6 +226,10 @@ func (l *listTab) buildColumns() {
 			}
 			return ""
 		}}
+		if c.Name == "Update" && isImages(l.res) {
+			cell := col.cell
+			col.sortKey = func(r kube.Row) float64 { return versionRank(cell(r)) }
+		}
 		if c.Name == "Ready" && l.res.Is("", "pods") {
 			col.containers = func(r kube.Row) []kube.ContainerState { return r.Containers }
 		}
@@ -565,6 +569,20 @@ func (l *listTab) rowStyle(r kube.Row) (lipgloss.Style, bool) {
 		case "type":
 			typ = r.Cells[i]
 		}
+	}
+	if isImages(l.res) {
+		for i, c := range l.table.Columns {
+			if c.Name != "Update" || i >= len(r.Cells) {
+				continue
+			}
+			switch rank := versionRank(r.Cells[i]); {
+			case rank == 0:
+				return styleErr, true
+			case rank < 10:
+				return styleWarn, true
+			}
+		}
+		return lipgloss.Style{}, false
 	}
 	if l.res.Is("", "events") || l.res.Is("events.k8s.io", "events") {
 		if typ == "Warning" {

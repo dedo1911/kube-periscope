@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/dedo1911/kube-periscope/internal/kube"
+	"github.com/dedo1911/kube-periscope/internal/registry"
 )
 
 // The images on the nodes: which are used, by what, and the space they take.
@@ -34,9 +35,13 @@ type imagesTab struct {
 	refresher
 	rep  *kube.ImageReport
 	show int // index into imageShows
+
+	vers     map[string]registry.Status // from the registries, by image key; nil: not asked
+	checking bool
+	check    func(ctx context.Context, image string, digests []string) registry.Status // nil: the real registries
 }
 
-var imageShows = []string{"all", "in use", "unused"}
+var imageShows = []string{"all", "in use", "unused", "outdated"}
 
 func (m *Model) openImages() tea.Cmd {
 	for i, t := range m.tabs {
@@ -51,6 +56,7 @@ func (m *Model) openImages() tea.Cmd {
 	m.applySavedSort(imagesView, l)
 	l.extra = []button{
 		{label: "show: all ▾", act: func(m *Model) tea.Cmd { t.cycle(); return nil }},
+		{label: "check versions", act: t.checkVersions},
 		{label: "by node", act: (*Model).openImageNodes},
 	}
 	l.toolbar = func(m *Model) []button { return refreshButtons(m, t) }
@@ -84,7 +90,11 @@ func (t *imagesTab) boxTitle(m *Model) string {
 }
 
 func (t *imagesTab) cycle() {
-	t.show = (t.show + 1) % len(imageShows)
+	n := len(imageShows)
+	if t.vers == nil {
+		n-- // what is outdated is not known
+	}
+	t.show = (t.show + 1) % n
 	t.extra[0].label, t.extra[0].on = "show: "+imageShows[t.show]+" ▾", t.show > 0
 	t.cursor, t.offset, t.selKey = 0, 0, ""
 	t.rebuild()
@@ -92,7 +102,7 @@ func (t *imagesTab) cycle() {
 
 func (t *imagesTab) rebuild() {
 	if t.rep != nil {
-		t.apply(kube.Update{Table: imageTable(t.rep, t.show), Err: t.err})
+		t.apply(kube.Update{Table: imageTable(t.rep, t.show, t.vers), Err: t.err})
 	}
 }
 
@@ -108,6 +118,8 @@ func (t *imagesTab) key(m *Model, k tea.KeyMsg) (bool, tea.Cmd) {
 			return true, nil
 		case "b":
 			return true, m.openImageNodes()
+		case "v":
+			return true, t.checkVersions(m)
 		}
 	}
 	return t.listTab.key(m, k)
@@ -118,7 +130,7 @@ func (t *imagesTab) hints(m *Model) []string {
 	if t.filtering {
 		return h
 	}
-	return append([]string{h[0], keyHint("u", "all/in use/unused"), keyHint("b", "by node")}, h[1:]...)
+	return append([]string{h[0], keyHint("v", "check versions"), keyHint("u", "all/in use/unused"), keyHint("b", "by node")}, h[1:]...)
 }
 
 func (t *imagesTab) fetch(m *Model) tea.Cmd {
@@ -142,7 +154,7 @@ func (t *imagesTab) applyImages(m *Model, msg imagesMsg) tea.Cmd {
 	u := kube.Update{Err: msg.err}
 	if msg.rep != nil {
 		t.rep = msg.rep
-		u.Table = imageTable(msg.rep, t.show)
+		u.Table = imageTable(msg.rep, t.show, t.vers)
 	}
 	t.apply(u)
 	return cmd
@@ -167,12 +179,16 @@ func imageState(u *kube.ImageUse) string {
 }
 
 // imageTable is the list, limited to what show selects.
-func imageTable(rep *kube.ImageReport, show int) *kube.Table {
+func imageTable(rep *kube.ImageReport, show int, vers map[string]registry.Status) *kube.Table {
 	tb := &kube.Table{Columns: []kube.Column{{Name: "Name"}, {Name: "Use"}, {Name: "Pods", Type: "integer"}, {Name: "Nodes", Type: "integer"},
 		{Name: "Size", Type: "number"}, {Name: "Total", Type: "number"}, {Name: "Notes"}, {Name: "Digest", Priority: 1}}}
+	if vers != nil {
+		tb.Columns = slices.Insert(tb.Columns, 1, kube.Column{Name: "Update"})
+	}
 	seen := map[string]bool{}
 	for _, u := range rep.Images {
-		if show == 1 && u.Unused() || show == 2 && !u.Unused() {
+		v, checked := vers[u.Key]
+		if show == 1 && u.Unused() || show == 2 && !u.Unused() || show == 3 && v.Level == "" {
 			continue
 		}
 		pods := map[string]bool{}
@@ -199,6 +215,9 @@ func imageTable(rep *kube.ImageReport, show int) *kube.Table {
 		}
 		seen[name] = true
 		cells := []string{name, imageState(u), fmt.Sprint(len(pods)), fmt.Sprint(len(u.Nodes)), sizeOrDash(u.Size), sizeOrDash(u.Total()), strings.Join(notes, " · "), digest}
+		if vers != nil {
+			cells = slices.Insert(cells, 1, versionText(v, checked))
+		}
 		tb.Rows = append(tb.Rows, kube.Row{Name: name, Labels: map[string]string{"key": u.Key}, Cells: cells})
 	}
 	return tb

@@ -729,7 +729,7 @@ func (m *Model) pickResource() tea.Cmd {
 		index[label] = r
 	}
 	sort.Slice(items, func(i, j int) bool { return naturalLess(items[i], items[j]) })
-	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› kubectl plugins (krew)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› API deprecations", "› Who can… (RBAC)", "› Permissions (RBAC)", "› Extensions"}, items...)
+	items = append([]string{"› Switch context", "› Manage contexts (kubeconfig)", "› kubectl plugins (krew)", "› Switch namespace", "› Port forwards", "› Top nodes", "› Top pods", "› Overview", "› Images", "› API deprecations", "› Who can… (RBAC)", "› Permissions (RBAC)", "› Extensions"}, items...)
 	for _, v := range m.extensionViews() {
 		if v.key != "extensions" {
 			items = append(items, "› "+v.label)
@@ -755,6 +755,8 @@ func (m *Model) pickResource() tea.Cmd {
 			return m.openTop(false, "")
 		case "› Overview":
 			return m.openOverview()
+		case "› Images":
+			return m.openImages()
 		case "› API deprecations":
 			return m.openDeprecations()
 		case "› Who can… (RBAC)":
@@ -804,6 +806,8 @@ func (m *Model) openView(key string) tea.Cmd {
 		return m.askWhoCan()
 	case permissionsView:
 		return m.openPermissions()
+	case imagesView:
+		return m.openImages()
 	case deprecationsView:
 		return m.openDeprecations()
 	}
@@ -824,6 +828,8 @@ func (m *Model) activeViewKey() string {
 		return t.dashKey
 	case *helmTab:
 		return "ext-helm"
+	case *imagesTab:
+		return imagesView
 	case *contextsTab:
 		return "contexts"
 	case *pluginsTab:

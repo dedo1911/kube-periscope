@@ -128,6 +128,8 @@ func sortKey(t tab) string {
 		return "top-pods"
 	case *helmTab:
 		return "helm"
+	case *imagesTab:
+		return imagesView
 	case *contextsTab:
 		return "contexts"
 	case *pluginsTab:
@@ -159,6 +161,8 @@ func listOf(t tab) *listTab {
 	case *topTab:
 		return t.listTab
 	case *helmTab:
+		return t.listTab
+	case *imagesTab:
 		return t.listTab
 	case *contextsTab:
 		return t.listTab
@@ -198,6 +202,8 @@ func (m *Model) snapshot() {
 			st.Node = t.node
 		case *helmTab:
 			st.View = "ext-helm"
+		case *imagesTab:
+			st.View = imagesView
 		case *dashTab:
 			if strings.Contains(t.dashKey, ":") {
 				continue // about one object

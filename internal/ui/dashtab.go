@@ -95,7 +95,7 @@ func (m *Model) openDash(key, name string, load dashLoader, optBtns func(t *dash
 	if key == "overview" {
 		d.def = overviewInterval
 	}
-	if strings.HasPrefix(key, "whocan:") || strings.HasPrefix(key, "subject:") || strings.HasPrefix(key, "image:") || key == permissionsView || key == deprecationsView {
+	if strings.HasPrefix(key, "whocan:") || strings.HasPrefix(key, "subject:") || strings.HasPrefix(key, "image:") || strings.HasPrefix(key, "scan:") || key == permissionsView || key == deprecationsView {
 		d.def = 0 // roles change rarely, and all of them are read; so are the objects and releases of deprecations
 	}
 	m.addTab(d)

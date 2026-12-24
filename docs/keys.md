@@ -23,7 +23,7 @@ Press `?` inside Periscope for the full list.
 | Dashboards, charts, top | `r` refresh now · `i` interval of the automatic refresh |
 | Helm releases | `enter` summary · `v` values · `y` manifest · `h` history · `R` rollback · `ctrl+d` uninstall |
 | Editor (YAML, edit, new) | vim keys · `K` explain the field · `ctrl+space` complete · `:w` show the diff and apply · `:w!` apply · `:diff` diff only · `:check` dry run · `"+y` yank to the clipboard · `:clip` copy the last yank · `:q`/`:q!` close · `:e!` reload · `:edit` edit a view · `ctrl+g` then a Periscope key |
-| Images | `enter` who uses it and where · `v` check for newer versions · `u` all, in use, unused, outdated · `b` space on each node |
+| Images | `enter` who uses it and where · `t` scan with trivy · `v` check for newer versions · `u` all, in use, unused, outdated · `b` space on each node |
 | YAML view | `ctrl+t` neat: hide the defaults, the status and what the server adds |
 | Editor with micro keys | `shift`+arrows select · `ctrl+a` select all · `ctrl+s` show the diff and apply · `ctrl+q` close (twice: discard) · `ctrl+c`/`ctrl+x`/`ctrl+v` copy, cut, paste (the line without a selection) · `ctrl+z`/`ctrl+y` undo, redo · `ctrl+k` cut the line · `ctrl+d` duplicate · `alt+↑↓` move the lines · `ctrl+←→` words · `ctrl+f` find · `ctrl+n`/`ctrl+p` next/previous match · `ctrl+e` command (`check`, `diff`, `w!`, `e!`, `edit`) · `ctrl+l` go to line · `f1` explain · `ctrl+space` complete · `ctrl+g` then a Periscope key |
 | Describe, logs | `/` search · `n`/`N` next/previous match · `w` wrap · `←→` scroll sideways · `ctrl+y` copy (the matching lines while searching) |

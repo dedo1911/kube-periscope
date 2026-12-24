@@ -264,6 +264,11 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   of the same kind are compared (`1.27-alpine` with `1.29-alpine`); for a tag
   such as `latest`, whether it is another image now. The registries are read
   anonymously: private images are not compared.
+- **Vulnerabilities of an image** (`t` in Images): runs
+  [trivy](https://trivy.dev), which has to be installed, and shows what it
+  finds by severity, with the installed version and the one that fixes it;
+  `enter` shows the details. It downloads the image, with the credentials that
+  docker has on this machine.
 - **Suggestions for requests and limits** (`u` on a deployment, statefulset or
   daemonset): for each container what it has now, what it used in the last 7
   days over all the pods of the workload, and a value to use with the reason.

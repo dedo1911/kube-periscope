@@ -6,10 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/x/ansi"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/dedo1911/kube-periscope/internal/registry"
+	"github.com/dedo1911/kube-periscope/internal/trivy"
 )
 
 func TestE2EImages(t *testing.T) {
@@ -71,5 +73,62 @@ func TestE2EImages(t *testing.T) {
 	runCmd(m, m.openImageNodes())
 	if s := strings.Join(screen(m), "\n"); !strings.Contains(s, "3 images") || !strings.Contains(s, "unused 1    200Mi") {
 		t.Errorf("by node:\n%s", s)
+	}
+}
+
+func TestE2EScan(t *testing.T) {
+	m := testModel(t)
+	fakeCluster(t, m)
+	scans := 0
+	fail := false
+	scan := func(_ context.Context, image, platform string) (*trivy.Report, error) {
+		scans++
+		if fail {
+			return nil, errors.New("trivy: no access")
+		}
+		if image != "docker.io/library/web@sha256:web" || platform != "linux/arm64" {
+			t.Errorf("scanned %s for %s", image, platform)
+		}
+		return &trivy.Report{OS: "alpine 3.9", EndOfLife: true, Vulnerabilities: []trivy.Vulnerability{
+			{ID: "CVE-1", Package: "openssl", Installed: "1.0", Fixed: "1.1", Severity: "CRITICAL", Title: "bad\x1b[2J thing", Description: "long\x1b]0;x\a text"},
+			{ID: "CVE-2", Package: "zlib", Installed: "2.0", Status: "will_not_fix", Severity: "LOW"}}}, nil
+	}
+	open := func() { runCmd(m, m.openScan("web:1", "docker.io/library/web@sha256:web", "linux/arm64", scan)) }
+	open()
+	s := strings.Join(screen(m), "\n")
+	for _, w := range []string{"1 critical · 1 low", "1 of 2", "no longer supported", "CRITICAL · 1", "→ 1.1", "will not fix"} {
+		if !strings.Contains(s, w) {
+			t.Errorf("no %q in\n%s", w, s)
+		}
+	}
+	d := m.activeTab().(*dashTab)
+	for _, l := range d.flat {
+		if strings.Contains(ansi.Strip(l.text), "\x1b") || strings.Contains(l.text, "\x1b[2J") {
+			t.Errorf("an escape sequence of the image reaches the terminal: %q", l.text)
+		}
+	}
+	runCmd(m, toggleFixable(m, d))
+	if s := strings.Join(screen(m), "\n"); strings.Contains(s, "CVE-2") || !strings.Contains(s, "CVE-1") {
+		t.Errorf("only with a fix:\n%s", s)
+	}
+	open()
+	if scans != 1 {
+		t.Errorf("%d scans, want 1", scans)
+	}
+	press(m, "down", "enter")
+	if s := strings.Join(screen(m), "\n"); !strings.Contains(s, "fixed in") || !strings.Contains(s, "long text") {
+		t.Errorf("details:\n%s", s)
+	}
+	if tt, ok := m.activeTab().(*textTab); !ok || strings.Contains(vulnText(trivy.Vulnerability{Title: "a\x1b[2J"}), "\x1b") {
+		t.Errorf("escape sequences in the details of %T", tt)
+	}
+	if s := versionText(registry.Status{Latest: "2-\x1b[2J", Level: "major"}, true); strings.Contains(s, "\x1b") {
+		t.Errorf("escape sequences in a tag: %q", s)
+	}
+	open()
+	fail = true
+	press(m, "r")
+	if scans != 2 || d.err == nil || !contains(screen(m), "no access") {
+		t.Errorf("a refresh scans again: %d, %v", scans, d.err)
 	}
 }

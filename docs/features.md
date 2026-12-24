@@ -260,7 +260,8 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   of the Helm releases, the versions that clients wrote the objects with, and
   the API server's metric of deprecated requests, and says which of them it
   could not read. `r` reads again.
-- **Overview** dashboard: capacity, nodes, pods with problems, workloads not
+- **Overview** dashboard: capacity, nodes (CPU and memory in use, requested
+  and limits, for each one and in total), pods with problems, workloads not
   available, recent warning events, firing alerts.
 - **Automatic refresh** of the overview, dashboards, charts, Helm releases and
   top views: the *auto* button (or `i`) sets how often, or turns it off, and

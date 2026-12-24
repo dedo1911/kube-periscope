@@ -254,7 +254,9 @@ func (l *listTab) buildColumns() {
 		}
 		cols = append(cols, col)
 	}
-	if l.metrics != nil {
+	if l.metrics != nil && isVolume(l.res) {
+		cols = append(cols, l.volumeColumns()...)
+	} else if l.metrics != nil {
 		mt := l.metrics
 		get := func(r kube.Row) (kube.Usage, bool) {
 			u, ok := mt[r.Key()]
@@ -569,6 +571,14 @@ func (l *listTab) rowStyle(r kube.Row) (lipgloss.Style, bool) {
 			return styleWarn, true
 		}
 		return lipgloss.Style{}, false
+	}
+	if v := l.metrics[r.Key()].Volume; v != nil {
+		switch f := max(v.Fraction(), v.InodeFraction()); {
+		case f >= volumeFull:
+			return styleErr, true
+		case f >= volumeFilling:
+			return styleWarn, true
+		}
 	}
 	s := strings.ToLower(status)
 	for _, bad := range []string{"error", "crashloop", "failed", "backoff", "errimage", "oomkilled", "notready", "evicted", "lost", "invalid", "unknown", "deadline"} {

@@ -72,7 +72,8 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   updated row by row through watches, also in large clusters; lists you may
   not watch are read again every few seconds. Sort by any column, filter
   (words, `!word`, `~regex`, `l:app=web` for labels), wide mode, rows colored
-  by status, CPU and memory from metrics-server for pods and nodes. In the
+  by status, CPU and memory from metrics-server for pods and nodes, space for
+  volumes (see [Metrics](#metrics)). In the
   pod list READY is a square per container: green running, red failed, gray
   terminated, yellow starting or not ready.
 - **Several objects at once**: mark rows with `space` (`ctrl+a`: all the rows
@@ -238,6 +239,13 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   without it, CPU, memory and network are sampled live from the kubelet.
 - **Top Pods** (optionally on one node) and **Top Nodes**: usage against
   limits and allocatable, requests, pods per node, network and disk rates.
+- **Space of the volumes**: the lists of persistent volume claims and
+  persistent volumes show the space used, available and in percent (and the
+  inodes in wide mode), yellow from 75% and red from 90%; the overview of each
+  one shows it too. No plugin is needed: the numbers come from the kubelets,
+  which needs the `nodes/proxy` permission. Only volumes mounted by a running
+  pod have them, and some drivers (hostPath, for one) do not measure them. On a
+  shared filesystem such as NFS they are those of the whole filesystem.
 - **Suggestions for requests and limits** (`u` on a deployment, statefulset or
   daemonset): for each container what it has now, what it used in the last 7
   days over all the pods of the workload, and a value to use with the reason.

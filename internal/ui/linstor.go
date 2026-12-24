@@ -345,9 +345,9 @@ func linstorSections(ctx context.Context, env dashEnv, svc kube.ServiceRef) ([]d
 func usageBar(frac float64) string {
 	b := bar(frac, 12)
 	switch {
-	case frac >= 0.9:
+	case frac >= volumeFull:
 		return styleErr.Render(b)
-	case frac >= 0.75:
+	case frac >= volumeFilling:
 		return styleWarn.Render(b)
 	}
 	return b

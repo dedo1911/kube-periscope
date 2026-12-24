@@ -541,6 +541,7 @@ var helpText = [][2]string{
 	{":w :wq :q :q!", "apply (shows the diff first), close"},
 	{":w! :diff", "apply without the diff, show the diff only"},
 	{":check  :e!  :edit", "dry run on the server, reload, make the view editable"},
+	{"ctrl+t  :neat", "YAML view: hide the defaults, the status and what the server adds"},
 	{"\"+y  :clip", "yank to the system clipboard, copy the last yank"},
 	{PrefixKey, "then a Periscope key (x close, [ ] tabs…)"},
 	{"", "Editor with micro keys (editorKeys: micro, or :set keys=micro)"},

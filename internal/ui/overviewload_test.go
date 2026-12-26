@@ -26,7 +26,15 @@ func TestOverviewRequestsAndLimits(t *testing.T) {
 		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Status: corev1.PodStatus{Phase: phase},
 			Spec: corev1.PodSpec{NodeName: node, Containers: []corev1.Container{{Name: "a", Resources: corev1.ResourceRequirements{Requests: list("1", "2Gi"), Limits: list("6", "4Gi")}}}}}
 	}
-	fakeCluster(t, m, node("n1"), node("n2"), pod("mine", "a", "n1", corev1.PodRunning), pod("other", "b", "n1", corev1.PodRunning), pod("other", "done", "n1", corev1.PodFailed))
+	// Half of what each pod asks for is of a sidecar; an init container that ends does not count.
+	always := corev1.ContainerRestartPolicyAlways
+	split := func(p *corev1.Pod) *corev1.Pod {
+		half := corev1.ResourceRequirements{Requests: list("500m", "1Gi"), Limits: list("3", "2Gi")}
+		p.Spec.Containers[0].Resources = half
+		p.Spec.InitContainers = []corev1.Container{{Name: "side", RestartPolicy: &always, Resources: half}, {Name: "init", Resources: half}}
+		return p
+	}
+	fakeCluster(t, m, node("n1"), node("n2"), split(pod("mine", "a", "n1", corev1.PodRunning)), pod("other", "b", "n1", corev1.PodRunning), pod("other", "done", "n1", corev1.PodFailed))
 	srv := httptest.NewServer(http.NotFoundHandler()) // no metrics-server
 	defer srv.Close()
 	m.client.Metrics = metricsclient.NewForConfigOrDie(&rest.Config{Host: srv.URL})

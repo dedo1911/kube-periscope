@@ -230,6 +230,18 @@ func (t *topTab) applyTop(m *Model, msg topMsg) tea.Cmd {
 
 // ---- data -----------------------------------------------------------------------
 
+// lasting are the containers that run as long as the pod does: its own and the
+// sidecars, which are init containers that are always restarted.
+func lasting(s *corev1.PodSpec) []corev1.Container {
+	var out []corev1.Container
+	for _, c := range s.InitContainers {
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			out = append(out, c)
+		}
+	}
+	return append(out, s.Containers...)
+}
+
 func resourceSum(cs []corev1.Container, req bool, name corev1.ResourceName) float64 {
 	var v float64
 	for _, c := range cs {
@@ -391,11 +403,11 @@ func topPods(ctx context.Context, c *kube.Client, prom *metrics.Prometheus, samp
 		cpuL, memL := "-", "-"
 		if hasU {
 			cpu, mem = metrics.CPU.Format(u[0]), metrics.Bytes(u[1])
-			if limitedAll(p.Spec.Containers, corev1.ResourceCPU) {
-				cpuL = bar(u[0]/resourceSum(p.Spec.Containers, false, corev1.ResourceCPU), 8)
+			if limitedAll(lasting(&p.Spec), corev1.ResourceCPU) {
+				cpuL = bar(u[0]/resourceSum(lasting(&p.Spec), false, corev1.ResourceCPU), 8)
 			}
-			if limitedAll(p.Spec.Containers, corev1.ResourceMemory) {
-				memL = bar(u[1]/resourceSum(p.Spec.Containers, false, corev1.ResourceMemory), 8)
+			if limitedAll(lasting(&p.Spec), corev1.ResourceMemory) {
+				memL = bar(u[1]/resourceSum(lasting(&p.Spec), false, corev1.ResourceMemory), 8)
 			}
 		}
 		in, okIn := netIn[key]
@@ -455,8 +467,8 @@ func topNodes(ctx context.Context, c *kube.Client, prom *metrics.Prometheus, sam
 			per[p.Spec.NodeName] = a
 		}
 		a.pods++
-		a.cpuReq += resourceSum(p.Spec.Containers, true, corev1.ResourceCPU)
-		a.memReq += resourceSum(p.Spec.Containers, true, corev1.ResourceMemory)
+		a.cpuReq += resourceSum(lasting(&p.Spec), true, corev1.ResourceCPU)
+		a.memReq += resourceSum(lasting(&p.Spec), true, corev1.ResourceMemory)
 	}
 	usage := map[string][2]float64{}
 	if nm, err := c.Metrics.MetricsV1beta1().NodeMetricses().List(ctx, metav1.ListOptions{}); err == nil {

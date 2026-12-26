@@ -89,10 +89,10 @@ func loadOverview(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		phases[string(p.Status.Phase)]++
 		if p.Status.Phase == corev1.PodRunning || p.Status.Phase == corev1.PodPending {
 			running++
-			reqCPU += resourceSum(p.Spec.Containers, true, corev1.ResourceCPU)
-			reqMem += resourceSum(p.Spec.Containers, true, corev1.ResourceMemory)
-			limCPU += resourceSum(p.Spec.Containers, false, corev1.ResourceCPU)
-			limMem += resourceSum(p.Spec.Containers, false, corev1.ResourceMemory)
+			reqCPU += resourceSum(lasting(&p.Spec), true, corev1.ResourceCPU)
+			reqMem += resourceSum(lasting(&p.Spec), true, corev1.ResourceMemory)
+			limCPU += resourceSum(lasting(&p.Spec), false, corev1.ResourceCPU)
+			limMem += resourceSum(lasting(&p.Spec), false, corev1.ResourceMemory)
 		}
 		st := podStatus(p)
 		bad := false
@@ -267,10 +267,10 @@ func asksByNode(pods []corev1.Pod) map[string]*podAsks {
 			out[p.Spec.NodeName] = &podAsks{}
 		}
 		out[p.Spec.NodeName].add(podAsks{
-			reqCPU: resourceSum(p.Spec.Containers, true, corev1.ResourceCPU),
-			reqMem: resourceSum(p.Spec.Containers, true, corev1.ResourceMemory),
-			limCPU: resourceSum(p.Spec.Containers, false, corev1.ResourceCPU),
-			limMem: resourceSum(p.Spec.Containers, false, corev1.ResourceMemory),
+			reqCPU: resourceSum(lasting(&p.Spec), true, corev1.ResourceCPU),
+			reqMem: resourceSum(lasting(&p.Spec), true, corev1.ResourceMemory),
+			limCPU: resourceSum(lasting(&p.Spec), false, corev1.ResourceCPU),
+			limMem: resourceSum(lasting(&p.Spec), false, corev1.ResourceMemory),
 		})
 	}
 	return out

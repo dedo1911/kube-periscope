@@ -1,0 +1,22 @@
+{
+    "version": "1.17.0",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/dedo1911/kube-periscope/releases/download/v1.17.0/kscope_1.17.0_windows_amd64.zip",
+            "bin": [
+                "kscope.exe"
+            ],
+            "hash": "9d376316be985d93987002380a012a7ffaa8ff088721cb7ee28414fb4cc23fa1"
+        },
+        "arm64": {
+            "url": "https://github.com/dedo1911/kube-periscope/releases/download/v1.17.0/kscope_1.17.0_windows_arm64.zip",
+            "bin": [
+                "kscope.exe"
+            ],
+            "hash": "23e08973b82cbe6eefe037cc42fa5d5b5c128152fc26c273bbe5ec5833cda5f5"
+        }
+    },
+    "homepage": "https://github.com/dedo1911/kube-periscope",
+    "license": "AGPL-3.0-only",
+    "description": "Periscope: terminal UI for Kubernetes with a Lens-like sidebar and tabs"
+}

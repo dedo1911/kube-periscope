@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write # cosign signs with the identity of this workflow
 
 jobs:
   release:
@@ -21,6 +22,8 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+      - uses: sigstore/cosign-installer@v4.1.4
 
       - uses: goreleaser/goreleaser-action@v7
         with:

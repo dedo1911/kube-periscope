@@ -35,6 +35,8 @@ kubeconfig and the permissions you already have.
   server would apply. Secrets are edited as plain text.
 - **Guard rails.** Make `*prod*` read-only, color it red, or ask for the
   object's name before deleting. See who can do what in RBAC.
+- **Risks in plain sight.** Who holds dangerous permissions, which images are
+  out of date, and what [trivy](https://trivy.dev) finds in them.
 - **Your tools, built in.** Nearly twenty integrations, detected by themselves: Helm,
   Flux, Argo CD, cert-manager, Prometheus, Velero, databases and more.
 - **Everything else at hand.** Shells, files in containers and volumes,
@@ -53,16 +55,23 @@ brew tap dedo1911/kube-periscope https://github.com/dedo1911/kube-periscope
 brew install dedo1911/kube-periscope/kscope
 ```
 
+With [Scoop](https://scoop.sh) (Windows):
+
+```powershell
+scoop bucket add kube-periscope https://github.com/dedo1911/kube-periscope
+scoop install kube-periscope/kscope
+```
+
 With Go:
 
 ```bash
 go install github.com/dedo1911/kube-periscope/cmd/kscope@latest
 ```
 
-Or download the archive for Linux, macOS or Windows (amd64 and arm64) from the
-[latest release](https://github.com/dedo1911/kube-periscope/releases/latest)
-and put `kscope` on your `PATH`. On macOS, clear the quarantine flag of a
-binary downloaded by hand: `xattr -d com.apple.quarantine kscope`.
+Or take a `.deb`, an `.rpm` or an archive for Linux, macOS or Windows (amd64
+and arm64) from the
+[latest release](https://github.com/dedo1911/kube-periscope/releases/latest):
+[how to install and verify them](docs/install.md).
 
 ## Start
 

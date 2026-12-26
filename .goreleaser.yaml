@@ -36,6 +36,42 @@ archives:
       - NOTICE
       - THIRD_PARTY_NOTICES
 
+nfpms:
+  - id: kscope
+    package_name: kscope
+    file_name_template: "{{ .ConventionalFileName }}"
+    formats: [deb, rpm]
+    homepage: https://github.com/dedo1911/kube-periscope
+    maintainer: Dario Emerson <dedo1911@users.noreply.github.com>
+    description: "Periscope: terminal UI for Kubernetes with a Lens-like sidebar and tabs"
+    license: AGPL-3.0-only
+    section: utils
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/kscope/LICENSE
+      - src: NOTICE
+        dst: /usr/share/doc/kscope/NOTICE
+      - src: THIRD_PARTY_NOTICES
+        dst: /usr/share/doc/kscope/THIRD_PARTY_NOTICES
+
+scoops:
+  # Like the tap, the bucket is this repository: Scoop reads its bucket/ folder.
+  - name: kscope
+    homepage: https://github.com/dedo1911/kube-periscope
+    description: "Periscope: terminal UI for Kubernetes with a Lens-like sidebar and tabs"
+    license: AGPL-3.0-only
+    repository:
+      owner: dedo1911
+      name: kube-periscope
+      branch: main
+      token: "{{ .Env.GITHUB_TOKEN }}"
+    directory: bucket
+    commit_author:
+      name: github-actions[bot]
+      email: 41898282+github-actions[bot]@users.noreply.github.com
+    commit_msg_template: "chore(scoop): update kscope manifest to {{ .Tag }} [skip ci]"
+    skip_upload: auto
+
 homebrew_casks:
   - name: kscope
     binaries: [kscope]
@@ -68,6 +104,14 @@ homebrew_casks:
 checksum:
   name_template: checksums.txt
 
+# Keyless: the certificate says that the release workflow of this repository
+# made the file. docs/install.md tells how to verify it.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args: [sign-blob, "--bundle=${signature}", "${artifact}", --yes]
+
 changelog:
   sort: asc
   filters:
@@ -75,6 +119,7 @@ changelog:
       - "^docs:"
       - "^test:"
       - "^ci:"
+      - "^chore\\((brew|scoop)\\):"
 
 release:
   github:

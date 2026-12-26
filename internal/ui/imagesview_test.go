@@ -76,6 +76,25 @@ func TestE2EImages(t *testing.T) {
 	}
 }
 
+// An image with several tags is compared by the one its pods use.
+func TestVersionsOfTheTagInUse(t *testing.T) {
+	m := testModel(t)
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Status: corev1.NodeStatus{Images: []corev1.ContainerImage{
+		{Names: []string{"docker.io/library/web@sha256:web", "docker.io/library/web:1", "docker.io/library/web:1.27.3"}, SizeBytes: 1}}}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "p"}, Spec: corev1.PodSpec{NodeName: "n1", Containers: []corev1.Container{{Name: "app", Image: "web:1.27.3"}}}}
+	fakeCluster(t, m, node, pod)
+	runCmd(m, m.openView(imagesView))
+	asked := ""
+	m.activeTab().(*imagesTab).check = func(_ context.Context, image string, _ []string) registry.Status {
+		asked += image
+		return registry.Status{}
+	}
+	press(m, "v")
+	if asked != "docker.io/library/web:1.27.3" {
+		t.Errorf("asked for %q", asked)
+	}
+}
+
 func TestE2EScan(t *testing.T) {
 	m := testModel(t)
 	fakeCluster(t, m)

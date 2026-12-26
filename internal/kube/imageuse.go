@@ -30,12 +30,20 @@ type ImageUse struct {
 	Nodes   map[string]int64 // the nodes that have it, with its size there; 0: not reported
 	Arch    string           // "linux/amd64", of a node that has it
 	Pods    []ImagePod
+	Used    []string // the full names, with a tag, that pods and workloads call it by
 	Refs    []string // what may start it again: "CronJob x/backup"
 	Repo    int      // images of the same repository, this included
 }
 
 // ImagePod is a container that uses an image.
 type ImagePod struct{ Namespace, Pod, Container, Node string }
+
+// usedAs records a name that something calls the image by.
+func (u *ImageUse) usedAs(image string) {
+	if s := normalImage(image); !strings.Contains(s, "@") && !slices.Contains(u.Used, s) {
+		u.Used = append(u.Used, s)
+	}
+}
 
 // Name is the first of the names.
 func (u *ImageUse) Name() string {
@@ -237,6 +245,7 @@ func (c *Client) ImageUses(ctx context.Context) (*ImageReport, error) {
 			if _, ok := u.Nodes[p.Spec.NodeName]; !ok && id != "" {
 				u.Nodes[p.Spec.NodeName] = 0
 			}
+			u.usedAs(image)
 			u.Pods = append(u.Pods, ImagePod{Namespace: p.Namespace, Pod: p.Name, Container: container, Node: p.Spec.NodeName})
 		}
 		eachContainer(&p.Spec, use)
@@ -253,7 +262,12 @@ func (c *Client) ImageUses(ctx context.Context) (*ImageReport, error) {
 	ref := func(kind string, m metav1.ObjectMeta, s *corev1.PodSpec) {
 		eachContainer(s, func(_, image string) {
 			name := kind + " " + m.Namespace + "/" + m.Name
-			if u := x.find("", image, ""); u != nil && !slices.Contains(u.Refs, name) {
+			u := x.find("", image, "")
+			if u == nil {
+				return
+			}
+			u.usedAs(image)
+			if !slices.Contains(u.Refs, name) {
 				u.Refs = append(u.Refs, name)
 			}
 		})

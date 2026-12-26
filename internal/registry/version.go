@@ -58,6 +58,22 @@ func (v version) compare(o version) int {
 	return cmp.Or(slices.Compare(v.nums, o.nums), slices.Compare(v.extra, o.extra))
 }
 
+// Precise is the image whose tag says the most about its version:
+// "nginx:1.27.3" rather than "nginx:1" or "nginx:latest"; "" when there are none.
+func Precise(images []string) (best string) {
+	most := -1
+	for _, s := range images {
+		n := 0
+		if v, ok := parseVersion(s[strings.LastIndex(s, ":")+1:]); ok {
+			n = len(v.nums)
+		}
+		if n > most {
+			best, most = s, n
+		}
+	}
+	return best
+}
+
 // Newer finds the newest tag of the same kind as tag, and how many versions
 // are newer. level is the first part that changes: "major", "minor", "patch"
 // or, when only the suffix does, "build"; "" when tag is the newest. ok is

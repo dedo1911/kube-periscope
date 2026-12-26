@@ -261,8 +261,8 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   a node does.
 - **Outdated images** (`v` in Images): asks the registries, only when you do,
   whether the images in use have a newer version, and how far they are. Tags
-  of the same kind are compared (`1.27-alpine` with `1.29-alpine`); for a tag
-  such as `latest`, whether it is another image now. The registries are read
+  of the same kind are compared (`1.27-alpine` with `1.29-alpine`); for the
+  newest one, and for a tag such as `latest`, whether it is another image now. The registries are read
   anonymously: private images are not compared.
 - **Vulnerabilities of an image** (`t` in Images): runs
   [trivy](https://trivy.dev), which has to be installed, and shows what it

@@ -35,6 +35,19 @@ func TestNewer(t *testing.T) {
 	}
 }
 
+func TestPrecise(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                                 "",
+		"r:5000/a:latest":                  "r:5000/a:latest",
+		"a:1 a:1.27 a:1.27.3 a:latest":     "a:1.27.3",
+		"a:latest a:16-alpine a:0a1b2c3d4": "a:16-alpine",
+	} {
+		if got := Precise(strings.Fields(in)); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
 func TestCheck(t *testing.T) {
 	lists := 0
 	var srv *httptest.Server
@@ -64,7 +77,7 @@ func TestCheck(t *testing.T) {
 		case r.URL.Path == "/v2/team/evil/tags/list":
 			w.Header().Set("Link", `<https://elsewhere.example/v2/>; rel="next"`)
 			fmt.Fprint(w, `{"tags":[]}`)
-		case r.URL.Path == "/v2/team/app/manifests/latest" && r.Method == http.MethodHead:
+		case (r.URL.Path == "/v2/team/app/manifests/latest" || r.URL.Path == "/v2/team/app/manifests/1.1") && r.Method == http.MethodHead:
 			w.Header().Set("Docker-Content-Digest", "sha256:new")
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -80,6 +93,16 @@ func TestCheck(t *testing.T) {
 	}
 	if s := check("team/app:1.1"); s.Err != nil || s.Level != "" || lists != 1 {
 		t.Errorf("%+v, the tags were read %d times", s, lists)
+	}
+	// The newest version may have been published again.
+	if s := check("team/app:1.1", "x@sha256:old"); s.Level != "moved" || s.Latest != "1.1" {
+		t.Errorf("version moved: %+v", s)
+	}
+	if s := check("team/app:1.1", "x@sha256:new"); s.Level != "" || s.Err != nil {
+		t.Errorf("version not moved: %+v", s)
+	}
+	if s := check("team/app:1.0", "x@sha256:old"); s.Level != "minor" {
+		t.Errorf("a newer version comes first: %+v", s)
 	}
 	if s := check("team/app:latest", "x@sha256:old"); s.Level != "moved" {
 		t.Errorf("moved: %+v", s)

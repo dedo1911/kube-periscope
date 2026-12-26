@@ -56,7 +56,8 @@ type Status struct {
 
 // Check compares an image, as a full name with a tag
 // ("docker.io/library/nginx:1.27"), with its registry. digests are those it
-// was pulled with: they tell whether a tag that is not a version has moved.
+// was pulled with: they tell whether the tag has moved, as "latest" does, and
+// "1.27" at every patch.
 func (c *Client) Check(ctx context.Context, image string, digests []string) Status {
 	host, rest, ok := strings.Cut(image, "/")
 	i := strings.LastIndex(rest, ":")
@@ -70,9 +71,10 @@ func (c *Client) Check(ctx context.Context, image string, digests []string) Stat
 			return Status{Err: err}
 		}
 		latest, level, behind, _ := Newer(tag, tags)
-		return Status{Latest: latest, Level: level, Behind: behind}
-	}
-	if len(digests) == 0 {
+		if level != "" || len(digests) == 0 {
+			return Status{Latest: latest, Level: level, Behind: behind}
+		}
+	} else if len(digests) == 0 {
 		return Status{Err: errors.New("the tag is not a version")}
 	}
 	d, err := c.digest(ctx, host, repo, tag)

@@ -95,6 +95,11 @@ func TestImageUses(t *testing.T) {
 	if u := by["sha256:a"]; u.Name() != "web:latest" || !u.Latest() || u.Repo != 2 || u.Arch != "linux/arm64" {
 		t.Errorf("web %+v", u)
 	}
+	for key, want := range map[string]string{"sha256:a": lib + "web:latest", "sha256:j": lib + "job:1", "sha256:o": ""} {
+		if got := strings.Join(by[key].Used, " "); got != want {
+			t.Errorf("%s is used as %q, want %q", key, got, want)
+		}
+	}
 	if by["sha256:j"].Refs[0] != "CronJob x/nightly" {
 		t.Errorf("refs %v", by["sha256:j"].Refs)
 	}

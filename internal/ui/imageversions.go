@@ -36,7 +36,11 @@ func (t *imagesTab) checkVersions(m *Model) tea.Cmd {
 		if u.Unused() {
 			continue
 		}
-		full := kube.FullImage(u.Name())
+		// The tag in use, not another one the same image happens to have.
+		full := registry.Precise(u.Used)
+		if full == "" {
+			full = kube.FullImage(u.Name())
+		}
 		host, _, _ := strings.Cut(full, "/")
 		hosts[host] = true
 		jobs = append(jobs, job{u.Key, full, u.Digests})

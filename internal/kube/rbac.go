@@ -9,6 +9,7 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // Subject is who RBAC grants something to.
@@ -334,11 +335,19 @@ func riskRank(risk string) int {
 	return slices.Index([]string{riskAll, riskEscalate, riskImpersonate, riskSecrets, riskExec, riskPods, ""}, risk)
 }
 
+// podMakers are the built-in kinds with a pod template.
+var podMakers = []schema.GroupResource{
+	{Group: "apps", Resource: "deployments"}, {Group: "apps", Resource: "daemonsets"}, {Group: "apps", Resource: "statefulsets"},
+	{Group: "apps", Resource: "replicasets"}, {Resource: "replicationcontrollers"},
+	{Group: "batch", Resource: "jobs"}, {Group: "batch", Resource: "cronjobs"},
+}
+
 // RiskOf says why a rule deserves attention ("" when it does not): it lets
-// its holder become someone else, or read every secret.
+// its holder become someone else, read every secret or run what it likes.
 func RiskOf(r rbacv1.PolicyRule) string {
 	can := func(verb, group, res string) bool {
-		ok, names := allows(r, AccessQuery{Verb: verb, Group: group, Resource: res})
+		res, sub, _ := strings.Cut(res, "/")
+		ok, names := allows(r, AccessQuery{Verb: verb, Group: group, Resource: res, Subresource: sub})
 		return ok && names == nil
 	}
 	switch {
@@ -347,16 +356,22 @@ func RiskOf(r rbacv1.PolicyRule) string {
 	case can("escalate", rbacv1.GroupName, "clusterroles"), can("escalate", rbacv1.GroupName, "roles"),
 		can("bind", rbacv1.GroupName, "clusterroles"), can("bind", rbacv1.GroupName, "roles"):
 		return riskEscalate
-	case can("impersonate", "", "users"), can("impersonate", "", "groups"), can("impersonate", "", "serviceaccounts"):
+	case can("impersonate", "", "users"), can("impersonate", "", "groups"), can("impersonate", "", "serviceaccounts"),
+		can("create", "", "serviceaccounts/token"):
 		return riskImpersonate
-	case can("get", "", "secrets"), can("list", "", "secrets"):
+	case can("get", "", "secrets"), can("list", "", "secrets"), can("watch", "", "secrets"):
 		return riskSecrets
-	}
-	if ok, names := allows(r, AccessQuery{Verb: "create", Resource: "pods", Subresource: "exec"}); ok && names == nil {
+	case can("create", "", "pods/exec"), can("update", "", "pods/ephemeralcontainers"), can("patch", "", "pods/ephemeralcontainers"),
+		can("get", "", "nodes/proxy"), can("create", "", "nodes/proxy"): // the kubelet runs commands too
 		return riskExec
-	}
-	if can("create", "", "pods") {
+	case can("create", "", "pods"):
 		return riskPods
+	}
+	// Who writes a workload chooses the service account of its pods.
+	for _, w := range podMakers {
+		if can("create", w.Group, w.Resource) || can("update", w.Group, w.Resource) || can("patch", w.Group, w.Resource) {
+			return riskPods
+		}
 	}
 	return ""
 }

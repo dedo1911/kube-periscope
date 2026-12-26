@@ -71,19 +71,45 @@ func TestSubjectGrants(t *testing.T) {
 	if gs[0].Role != "Role one" || gs[0].Namespace != "a" || gs[1].Namespace != "b" || !gs[1].Missing || gs[2].Via != "system:serviceaccounts:a" {
 		t.Errorf("grants = %+v", gs)
 	}
-	risks := map[string]rbacv1.PolicyRule{
-		"everything":            {Verbs: []string{"*"}, APIGroups: []string{"*"}, Resources: []string{"*"}},
-		"reads secrets":         {Verbs: []string{"list"}, APIGroups: []string{""}, Resources: []string{"secrets"}},
-		"":                      {Verbs: []string{"get"}, APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"x"}},
-		"runs commands in pods": {Verbs: []string{"create"}, APIGroups: []string{""}, Resources: []string{"pods/exec"}},
-	}
-	for want, r := range risks {
-		if got := RiskOf(r); got != want {
-			t.Errorf("risk of %v = %q, want %q", r, got, want)
-		}
-	}
 	if v, what := RuleText(rbacv1.PolicyRule{Verbs: []string{"get"}, APIGroups: []string{"", "apps"}, Resources: []string{"x"}, ResourceNames: []string{"n"}}); v != "get" || what != "x, x.apps (only n)" {
 		t.Errorf("rule text %q %q", v, what)
+	}
+}
+
+func TestRiskOf(t *testing.T) {
+	for _, x := range []struct{ verb, group, resource, name, want string }{
+		{"*", "*", "*", "", riskAll},
+		{"bind", rbacv1.GroupName, "clusterroles", "", riskEscalate},
+		{"escalate", rbacv1.GroupName, "roles", "", riskEscalate},
+		{"impersonate", "", "users", "", riskImpersonate},
+		{"create", "", "serviceaccounts/token", "", riskImpersonate},
+		{"create", "", "serviceaccounts/token", "x", ""},
+		{"create", "", "serviceaccounts", "", ""},
+		{"list", "", "secrets", "", riskSecrets},
+		{"watch", "", "secrets", "", riskSecrets},
+		{"get", "", "secrets", "x", ""},
+		{"create", "", "pods/exec", "", riskExec},
+		{"create", "", "*/exec", "", riskExec},
+		{"patch", "", "pods/ephemeralcontainers", "", riskExec},
+		{"get", "", "nodes/proxy", "", riskExec},
+		{"get", "", "nodes", "", ""},
+		{"create", "", "pods", "", riskPods},
+		{"create", "apps", "deployments", "", riskPods},
+		{"patch", "apps", "daemonsets", "", riskPods},
+		{"update", "apps", "statefulsets", "", riskPods},
+		{"create", "batch", "cronjobs", "", riskPods},
+		{"patch", "apps", "deployments", "x", ""},
+		{"patch", "apps", "deployments/scale", "", ""},
+		{"get", "apps", "deployments", "", ""},
+		{"create", "x.io", "deployments", "", ""},
+	} {
+		r := rbacv1.PolicyRule{Verbs: []string{x.verb}, APIGroups: []string{x.group}, Resources: []string{x.resource}}
+		if x.name != "" {
+			r.ResourceNames = []string{x.name}
+		}
+		if got := RiskOf(r); got != x.want {
+			t.Errorf("risk of %v = %q, want %q", r, got, x.want)
+		}
 	}
 }
 

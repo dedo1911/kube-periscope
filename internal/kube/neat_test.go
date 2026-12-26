@@ -122,6 +122,211 @@ kind: Job
 metadata: {name: j}
 spec: {template: {spec: {restartPolicy: Never}}}
 `},
+		"replica set": {`
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata: {name: r, annotations: {deployment.kubernetes.io/revision: "1", note: x}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: r}}
+  template: {metadata: {creationTimestamp: null, labels: {app: r}}, spec: {restartPolicy: Always, containers: [{name: a, image: "a:1", imagePullPolicy: IfNotPresent}]}}
+`, `
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata: {name: r, annotations: {note: x}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: r}}
+  template: {metadata: {labels: {app: r}}, spec: {containers: [{name: a, image: "a:1"}]}}
+`},
+		"stateful set": {`
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  podManagementPolicy: OrderedReady
+  revisionHistoryLimit: 10
+  updateStrategy: {type: RollingUpdate, rollingUpdate: {partition: 0}}
+  persistentVolumeClaimRetentionPolicy: {whenDeleted: Retain, whenScaled: Retain}
+  template: {metadata: {labels: {app: db}}, spec: {dnsPolicy: ClusterFirst, containers: [{name: a, image: "a@sha256:0", imagePullPolicy: IfNotPresent}]}}
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata: {name: data, creationTimestamp: null}
+    spec: {accessModes: [ReadWriteOnce], volumeMode: Filesystem}
+    status: {phase: Pending}
+  - {metadata: {name: raw}, spec: {volumeMode: Block}}
+`, `
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  serviceName: db
+  template: {metadata: {labels: {app: db}}, spec: {containers: [{name: a, image: "a@sha256:0"}]}}
+  volumeClaimTemplates:
+  - {apiVersion: v1, kind: PersistentVolumeClaim, metadata: {name: data}, spec: {accessModes: [ReadWriteOnce]}}
+  - {metadata: {name: raw}, spec: {volumeMode: Block}}
+`},
+		"stateful set, not the defaults": {`
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  podManagementPolicy: Parallel
+  updateStrategy: {type: RollingUpdate, rollingUpdate: {partition: 2}}
+  persistentVolumeClaimRetentionPolicy: {whenDeleted: Delete, whenScaled: Retain}
+`, `
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db}
+spec:
+  podManagementPolicy: Parallel
+  updateStrategy: {type: RollingUpdate, rollingUpdate: {partition: 2}}
+  persistentVolumeClaimRetentionPolicy: {whenDeleted: Delete, whenScaled: Retain}
+`},
+		"daemon set": {`
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: d, annotations: {deprecated.daemonset.template.generation: "4"}}
+spec:
+  revisionHistoryLimit: 10
+  updateStrategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+  template:
+    metadata: {creationTimestamp: null}
+    spec:
+      containers:
+      - name: a
+        image: a:1
+        env: [{name: NODE, valueFrom: {fieldRef: {apiVersion: v1, fieldPath: spec.nodeName}}}, {name: X, value: "1"}]
+        lifecycle: {preStop: {httpGet: {path: /, port: 80, scheme: HTTP}}}
+      volumes: [{name: h, hostPath: {path: /var, type: ""}}]
+`, `
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: d}
+spec:
+  template:
+    spec:
+      containers:
+      - name: a
+        image: a:1
+        env: [{name: NODE, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}, {name: X, value: "1"}]
+        lifecycle: {preStop: {httpGet: {path: /, port: 80}}}
+      volumes: [{name: h, hostPath: {path: /var}}]
+`},
+		"cron job": {`
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: c}
+spec:
+  schedule: "0 * * * *"
+  concurrencyPolicy: Allow
+  suspend: false
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    metadata: {creationTimestamp: null}
+    spec: {backoffLimit: 6, template: {metadata: {creationTimestamp: null}, spec: {restartPolicy: OnFailure}}}
+status: {lastScheduleTime: x}
+`, `
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: c}
+spec:
+  schedule: "0 * * * *"
+  failedJobsHistoryLimit: 5
+  jobTemplate: {spec: {template: {spec: {restartPolicy: OnFailure}}}}
+`},
+		"job with its own selector": {`
+apiVersion: batch/v1
+kind: Job
+metadata: {name: j}
+spec: {parallelism: 1, manualSelector: true, selector: {matchLabels: {app: j}}, template: {metadata: {labels: {app: j}}, spec: {restartPolicy: Never}}}
+`, `
+apiVersion: batch/v1
+kind: Job
+metadata: {name: j}
+spec: {parallelism: 1, manualSelector: true, selector: {matchLabels: {app: j}}, template: {metadata: {labels: {app: j}}, spec: {restartPolicy: Never}}}
+`},
+		"service": {`
+apiVersion: v1
+kind: Service
+metadata: {name: s}
+spec: {type: LoadBalancer, clusterIP: 10.0.0.1, clusterIPs: [10.0.0.1], allocateLoadBalancerNodePorts: true, externalTrafficPolicy: Local, internalTrafficPolicy: Cluster, ports: [{port: 80, targetPort: 8080, protocol: TCP}]}
+`, `
+apiVersion: v1
+kind: Service
+metadata: {name: s}
+spec: {type: LoadBalancer, externalTrafficPolicy: Local, ports: [{port: 80, targetPort: 8080}]}
+`},
+		"claim": {`
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: p, finalizers: [kubernetes.io/pvc-protection]}
+spec: {accessModes: [ReadWriteOnce], volumeMode: Filesystem, volumeName: v}
+`, `
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: p}
+spec: {accessModes: [ReadWriteOnce], volumeName: v}
+`},
+		"block volume": {`
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: v}
+spec: {volumeMode: Block}
+`, `
+apiVersion: v1
+kind: PersistentVolume
+metadata: {name: v}
+spec: {volumeMode: Block}
+`},
+		"namespace": {`
+apiVersion: v1
+kind: Namespace
+metadata: {name: ns, labels: {kubernetes.io/metadata.name: ns}}
+spec: {finalizers: [kubernetes]}
+status: {phase: Active}
+`, `
+apiVersion: v1
+kind: Namespace
+metadata: {name: ns}
+`},
+		"namespace with a label": {`
+apiVersion: v1
+kind: Namespace
+metadata: {name: ns, labels: {kubernetes.io/metadata.name: ns, team: a}}
+spec: {finalizers: [kubernetes, x.io/keep]}
+`, `
+apiVersion: v1
+kind: Namespace
+metadata: {name: ns, labels: {team: a}}
+spec: {finalizers: [kubernetes, x.io/keep]}
+`},
+		"secret": {`
+apiVersion: v1
+kind: Secret
+metadata: {name: s}
+type: Opaque
+data: {a: Yg==}
+`, `
+apiVersion: v1
+kind: Secret
+metadata: {name: s}
+data: {a: Yg==}
+`},
+		"secret of a type": {`
+apiVersion: v1
+kind: Secret
+metadata: {name: s}
+type: kubernetes.io/tls
+`, `
+apiVersion: v1
+kind: Secret
+metadata: {name: s}
+type: kubernetes.io/tls
+`},
 		"custom resource": {`
 apiVersion: x.io/v1
 kind: Service

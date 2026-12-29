@@ -1,19 +1,19 @@
 {
-    "version": "1.17.0",
+    "version": "1.18.0",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/dedo1911/kube-periscope/releases/download/v1.17.0/kscope_1.17.0_windows_amd64.zip",
+            "url": "https://github.com/dedo1911/kube-periscope/releases/download/v1.18.0/kscope_1.18.0_windows_amd64.zip",
             "bin": [
                 "kscope.exe"
             ],
-            "hash": "9d376316be985d93987002380a012a7ffaa8ff088721cb7ee28414fb4cc23fa1"
+            "hash": "6a32718ce91f677d4f3a511399d156e095417c7865594758764092ab9be67705"
         },
         "arm64": {
-            "url": "https://github.com/dedo1911/kube-periscope/releases/download/v1.17.0/kscope_1.17.0_windows_arm64.zip",
+            "url": "https://github.com/dedo1911/kube-periscope/releases/download/v1.18.0/kscope_1.18.0_windows_arm64.zip",
             "bin": [
                 "kscope.exe"
             ],
-            "hash": "23e08973b82cbe6eefe037cc42fa5d5b5c128152fc26c273bbe5ec5833cda5f5"
+            "hash": "45ab95d39c6248dc656bfd26aa51b969c89b2df7be0b0801890bd12f06e396c5"
         }
     },
     "homepage": "https://github.com/dedo1911/kube-periscope",

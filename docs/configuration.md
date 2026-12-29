@@ -93,7 +93,7 @@ Global commands: `quit`, `help`, `focus`, `toggle-sidebar`, `prev-tab`,
 `next-tab`, `close-tab`, `goto`, `context`, `namespace`, `all-namespaces`,
 `port-forwards`, `reload`.
 Actions on objects: `describe`, `yaml`, `edit`, `edit-external`, `duplicate`,
-`delete`, `logs`, `shell`, `debug`, `port-forward`, `metrics`, `top-pods`,
+`delete`, `logs`, `shell`, `debug`, `port-forward`, `metrics`, `metrics-endpoint`, `top-pods`,
 `events`, `related`, `copy`, `scale`, `restart`, `history`, `pause`, `resize`, `overview`,
 `force-delete`, `edit-decoded`, `past-logs`, `permissions`, `network-access`, `sizing`, `report`, `scan`, `cordon`,
 `uncordon`, `drain`, `node-shell`, `trigger`, `suspend`, `resume`,

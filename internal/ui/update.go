@@ -141,6 +141,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, t.apply(m, msg)
 		}
 		return m, nil
+	case scrapeMsg:
+		if t, ok := m.tabByID(msg.tab).(*scrapeTab); ok {
+			return m, t.applyScrape(m, msg)
+		}
+		return m, nil
 	case refreshMsg:
 		return m, m.onRefresh(msg)
 	case topMsg:

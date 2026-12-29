@@ -476,6 +476,8 @@ var helpText = [][2]string{
 	{"sidebar Access Control", "Who can…: who may do something; Permissions: who may do too much"},
 	{"sidebar Extensions", "Helm, Flux, Argo CD, cert-manager, CNPG, ESO, KEDA, Kyverno, alerts, OpenCost"},
 	{"M", "metrics charts of a pod, workload or node"},
+	{"p", "what a pod, workload, service, ServiceMonitor or PodMonitor exposes on /metrics"},
+	{"enter t p v", "in Metrics endpoint: series of a metric, chart, another endpoint or address, notes"},
 	{"u", "workload: suggestions for its requests and limits (needs Prometheus)"},
 	{"T", "on a node: top pods of the node"},
 	{"- +  ← →", "metrics: shorter / longer time range"},

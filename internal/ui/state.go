@@ -130,6 +130,8 @@ func sortKey(t tab) string {
 		return "helm"
 	case *imagesTab:
 		return imagesView
+	case *scrapeTab:
+		return t.sortKey()
 	case *contextsTab:
 		return "contexts"
 	case *pluginsTab:
@@ -163,6 +165,8 @@ func listOf(t tab) *listTab {
 	case *helmTab:
 		return t.listTab
 	case *imagesTab:
+		return t.listTab
+	case *scrapeTab:
 		return t.listTab
 	case *contextsTab:
 		return t.listTab

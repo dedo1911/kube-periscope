@@ -243,6 +243,36 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
   read/write. With Prometheus (found automatically and queried through the
   API server, no port-forward) the charts show up to 7 days of history;
   without it, CPU, memory and network are sampled live from the kubelet.
+- **Metrics endpoint** (`p` on a pod, workload, service, ServiceMonitor or
+  PodMonitor): what the application exposes on `/metrics`, read from the pod
+  itself, so it works without Prometheus.
+  - The endpoints are those of the ServiceMonitors and PodMonitors that select
+    the pods, then the `prometheus.io/*` annotations, then the ports with a
+    name such as `metrics`. `p` picks another one, or takes a `port/path`.
+  - For a monitor, the notes (`v`) say why something is not an endpoint: no
+    service with those labels, a port that does not exist, no running pod.
+  - Each metric has its type, series, value and, for what only grows, the rate
+    since the previous read. `enter` shows the series with a column for each
+    label, and the average and the estimated p50, p95 and p99 of histograms,
+    since the process started.
+  - As long as the tab is open, also in the background, every read is kept in
+    memory: *Trend* shows how each metric went since then, and `t` (or `enter`
+    on a series) opens its chart. Counters are charted as a rate and as a
+    value, gauges as a value, histograms and summaries as observations per
+    second and their average between the reads. `t` on a metric compares the
+    series that pass the filter, up to the 8 largest. A failed read is a gap.
+    When there are too many samples the older ones are thinned out, so the
+    chart always goes back to the first read. Closing the tab, or choosing
+    another endpoint, forgets them; so does a pod that is replaced.
+  - The filter also looks into the labels: `code=500` leaves the series with
+    it, and the values are those of what is left. Sort by *Series* to find the
+    metrics with too many. Up to 2000 series of a metric are listed.
+  - It goes through the API server (`pods/proxy` permission) and, when that
+    does not reach the pod, through a port-forward. The certificate of an
+    https endpoint is not checked. Endpoints that want credentials are not
+    supported yet.
+  - It shows what the pod exposes: Prometheus may store other names and labels,
+    after the relabelings of the monitor. At most 64 MiB are read.
 - **Top Pods** (optionally on one node) and **Top Nodes**: usage against
   limits and allocatable, requests, pods per node, network and disk rates.
 - **Space of the volumes**: the lists of persistent volume claims and
@@ -321,7 +351,8 @@ Everything Periscope does. The keys are in [keys.md](keys.md), the settings in
     address and announcing node of every LoadBalancer service, network
     policies.
   - **Prometheus Operator**: targets up/down per ServiceMonitor, PodMonitor
-    and ScrapeConfig, monitors without targets, rules failing to evaluate.
+    and ScrapeConfig, monitors without targets, rules failing to evaluate. `p`
+    on a monitor reads its endpoints, or says why it has none.
   - **Velero**: storage locations, schedules and whether one missed its
     run, recent backups with errors and expiry, restores, data movers,
     repositories; B on a schedule starts a backup now.

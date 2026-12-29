@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/dedo1911/kube-periscope/internal/kube"
 	"github.com/dedo1911/kube-periscope/internal/metrics"
 )
 
@@ -180,15 +181,21 @@ func loadPromOperator(ctx context.Context, env dashEnv) ([]dashSection, error) {
 		for _, it := range items {
 			nMon++
 			act := openObject(r, it.GetNamespace(), it.GetName())
+			var keys []lineKey
+			if kube.HasMetricsEndpoints(r) {
+				row := kube.Row{Name: it.GetName(), Namespace: it.GetNamespace()}
+				keys = []lineKey{{"p", "metrics endpoint", func(m *Model) tea.Cmd { return m.openScrape(r, row) }}}
+			}
 			a := byMon[kind+"\x00"+it.GetNamespace()+"\x00"+it.GetName()]
 			if a == nil {
-				empty.lines = append(empty.lines, dashLine{text: fmt.Sprintf("%s %-15s %s", styleWarn.Render("!"), kind, nsName(it)), act: act})
+				empty.lines = append(empty.lines, dashLine{text: fmt.Sprintf("%s %-15s %s", styleWarn.Render("!"), kind, nsName(it)), act: act, keys: keys})
 				continue
 			}
 			ml = append(ml, mline{nsName(it), dashLine{
 				text: fmt.Sprintf("%s %-15s %-50s %s", readyMark(map[bool]string{true: "True", false: "False"}[a.up == a.total]), kind,
 					trunc(nsName(it), 50), okBad(a.up == a.total, fmt.Sprintf("%d/%d up", a.up, a.total))),
-				act: act,
+				act:  act,
+				keys: keys,
 			}})
 		}
 	}

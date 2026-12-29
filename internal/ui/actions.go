@@ -60,6 +60,9 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	if isImages(r) {
 		return m.keys.apply(imageActions())
 	}
+	if isScrape(r) {
+		return m.keys.apply(scrapeActions(m))
+	}
 	if isContexts(r) {
 		return m.keys.apply(contextActions(m, row))
 	}
@@ -123,6 +126,9 @@ func actionsFor(m *Model, r kube.Resource, row kube.Row) []action {
 	}
 	if hasMetrics(r) {
 		as = append(as, action{id: "metrics", keys: []string{"M"}, label: "Metrics", hint: true, run: (*Model).openMetrics})
+	}
+	if kube.HasMetricsEndpoints(r) {
+		as = append(as, action{id: "metrics-endpoint", keys: []string{"p"}, label: "Metrics endpoint (/metrics)", hint: r.Group == promOpGroup, run: (*Model).openScrape})
 	}
 	if r.CanSize() {
 		as = append(as, action{id: "sizing", keys: []string{"u"}, label: "Requests and limits: suggestions", run: (*Model).openSizing})

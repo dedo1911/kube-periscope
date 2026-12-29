@@ -103,10 +103,13 @@ type listTab struct {
 	filtering bool
 	filterErr error // what is wrong with the text of the filter
 
-	btnSpans  [][2]int
-	buttons   []button
-	extra     []button                // tab-specific buttons shown before the standard ones
-	toolbar   func(m *Model) []button // buttons shown after the standard ones
+	btnSpans [][2]int
+	buttons  []button
+	extra    []button                // tab-specific buttons shown before the standard ones
+	toolbar  func(m *Model) []button // buttons shown after the standard ones
+
+	source    func(f *lineFilter) *kube.Table      // makes the rows that pass the filter, instead of filtering those of table
+	number    func(r kube.Row, column int) float64 // sorts the columns of numbers, instead of reading their cells
 	headSpans [][2]int
 	lastClick time.Time
 	lastRow   int
@@ -250,6 +253,9 @@ func (l *listTab) buildColumns() {
 			col.sortKey = func(r kube.Row) float64 { return -float64(r.Created.Unix()) }
 		} else if c.Type == "integer" || c.Type == "number" {
 			col.sortKey = func(r kube.Row) float64 {
+				if l.number != nil {
+					return l.number(r, i)
+				}
 				if i < len(r.Cells) {
 					return quantityValue(r.Cells[i])
 				}
@@ -316,9 +322,12 @@ func (l *listTab) refresh() {
 	}
 	var f *lineFilter
 	f, l.filterErr = parseFilter(l.filter.Value(), true)
+	if l.source != nil {
+		l.table = l.source(f)
+	}
 	l.rows = l.rows[:0]
 	for i, r := range l.table.Rows {
-		if !f.match(r.Namespace+" "+strings.Join(r.Cells, " "), r.Labels) {
+		if l.source == nil && !f.match(r.Namespace+" "+strings.Join(r.Cells, " "), r.Labels) {
 			continue
 		}
 		l.rows = append(l.rows, i)

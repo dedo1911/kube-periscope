@@ -248,7 +248,7 @@ var globalCommands = map[string]string{
 
 // actionIDs are the actions on objects that can be bound to other keys.
 var actionIDs = map[string]bool{
-	"describe": true, "yaml": true, "metrics": true, "top-pods": true, "logs": true, "shell": true,
+	"describe": true, "yaml": true, "metrics": true, "metrics-endpoint": true, "top-pods": true, "logs": true, "shell": true,
 	"port-forward": true, "reconcile": true, "suspend": true, "resume": true, "sync": true,
 	"backup": true, "vm-start": true, "vm-stop": true, "vm-restart": true, "edit": true,
 	"edit-external": true, "duplicate": true, "scale": true, "restart": true, "cordon": true,

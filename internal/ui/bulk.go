@@ -46,7 +46,7 @@ var bulkActions = map[string]bulkAction{
 
 // canMark reports whether rows of the list can be marked.
 func (l *listTab) canMark() bool {
-	return !isHelm(l.res) && !isImages(l.res) && !localResource(l.res) && !isFiles(l.res)
+	return !isHelm(l.res) && !isImages(l.res) && !isScrape(l.res) && !localResource(l.res) && !isFiles(l.res)
 }
 
 // toggleMark marks or unmarks the row under the cursor and goes to the next.
